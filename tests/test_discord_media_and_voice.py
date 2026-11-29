@@ -1,13 +1,38 @@
 import json
+import math
 import os
+import shutil
+import struct
 import subprocess
 import threading
+import wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from lib.tools import sdr_transcribe
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _synthesize_sine_wav(
+    path: Path, rate: int = 16000, duration: float = 0.25, frequency: float = 440.0
+) -> None:
+    """Write a 16-bit mono PCM sine-tone WAV using only the Python standard library.
+
+    Fallback for minimal CI containers (see Dockerfile.ci-runner) where the
+    `ffmpeg` binary is unavailable; produces a byte-compatible 16 kHz mono
+    `pcm_s16le` fixture so the audio pipeline under test still runs hermetically.
+    """
+    n_frames = int(rate * duration)
+    frames = b"".join(
+        struct.pack("<h", int(12000 * math.sin(2.0 * math.pi * frequency * i / rate)))
+        for i in range(n_frames)
+    )
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(frames)
 
 
 def test_is_audio_file_extensions(tmp_path):
@@ -80,27 +105,33 @@ def test_fifo_priority_waiter_detection_and_preemption(tmp_path, monkeypatch):
 def test_tier1_27b_audio_fallback_when_sdr_offline(tmp_path, monkeypatch):
     monkeypatch.setenv("FIFO_IPC_DIR", str(tmp_path))
 
-    # Create a tiny valid 16kHz mono WAV file so ffmpeg conversion succeeds
+    # Create a tiny valid 16kHz mono WAV file so the encoder receives clean PCM.
+    # Prefer ffmpeg when present (parity with production hosts); otherwise fall
+    # back to a zero-dependency stdlib sine synthesizer so the suite stays
+    # hermetic in minimal CI containers without a hard binary dependency.
     wav_path = tmp_path / "voice_test.wav"
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=0.25",
-            "-ar",
-            "16000",
-            "-ac",
-            "1",
-            str(wav_path),
-        ],
-        check=True,
-    )
+    if shutil.which("ffmpeg") is not None:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=0.25",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                str(wav_path),
+            ],
+            check=True,
+        )
+    else:
+        _synthesize_sine_wav(wav_path, rate=16000, duration=0.25, frequency=440.0)
 
     state = {"audio_modality": True, "chat_calls": 0}
 
@@ -231,6 +262,12 @@ def test_discord_bridge_attachment_detection_and_coalescing(tmp_path):
 def test_react_parallel_web_search_wave_failure_streak(tmp_path):
     script = f"""
     export LODGE_DIR="{REPO_ROOT}"
+    export GEORGE_DIR="{tmp_path}/.george"
+    export GEORGE_CONFIG_DIR="{tmp_path}/.george"
+    export _LODGE_TESTING=1
+    export LODGE_TEST_MODE=1
+    export CIRCUIT_BREAKER_MAX_TOOL_STREAK=4
+    mkdir -p "$GEORGE_DIR"
     source "{REPO_ROOT}/lib/core/react.sh"
 
     sess="{tmp_path}/sess"

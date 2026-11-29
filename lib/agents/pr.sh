@@ -1086,6 +1086,11 @@ pr_accept() {
             gitea_issue_comment "$clean_id" "### 🚀 Sovereign PR #${clean_id} Merged
 Branch successfully merged into target branch via strategy \`${strategy}\`. Local ${_base_ref} branch updated." >/dev/null 2>&1 || true
             rm -f "$PR_DIR/${clean_id}.attempts" "$PR_DIR/${clean_id}.ci_remediated_sha" 2>/dev/null || true
+            if [ "$_base_ref" = "develop" ]; then
+                pr_sync_develop_remotes "$LODGE_DIR" >/dev/null 2>&1 || true
+                declare -f swarm_auto_sync_fleet_async &>/dev/null || source "$LODGE_DIR/lib/agents/swarm.sh" 2>/dev/null || true
+                declare -f swarm_auto_sync_fleet_async &>/dev/null && swarm_auto_sync_fleet_async "develop" "gitea_pr_${clean_id}" || true
+            fi
             return 0
         else
             return 1
@@ -1925,10 +1930,73 @@ pr_drift_sweep() {
     return 0
 }
 
-# Keeps local develop (or active ecotype/<node>), gitea, and origin synchronized in lockstep.
+# Helper: advance a target ref ($2) by fast-forward or pure zero-checkout merge-tree with ($3)
+# without touching the working tree or leaking ecotype/* commits onto develop.
+_pr_reconcile_ref_no_checkout() {
+    local repo_dir="$1" target_ref="$2" other_sha="$3" msg="${4:-Reconcile develop across remotes}"
+    [ -n "$other_sha" ] || return 0
+    local cur_sha
+    cur_sha=$(git -C "$repo_dir" rev-parse --verify "$target_ref" 2>/dev/null || true)
+    if [ -z "$cur_sha" ]; then
+        git -C "$repo_dir" update-ref "$target_ref" "$other_sha" 2>/dev/null || return 1
+        return 0
+    fi
+    [ "$cur_sha" = "$other_sha" ] && return 0
+    # Already contains other_sha
+    if git -C "$repo_dir" merge-base --is-ancestor "$other_sha" "$cur_sha" 2>/dev/null; then
+        return 0
+    fi
+    # Strict fast-forward
+    if git -C "$repo_dir" merge-base --is-ancestor "$cur_sha" "$other_sha" 2>/dev/null; then
+        git -C "$repo_dir" update-ref "$target_ref" "$other_sha" "$cur_sha" 2>/dev/null || return 1
+        return 0
+    fi
+    # Diverged: attempt pure conflict-checked 3-way merge via git merge-tree --write-tree (Git >= 2.38)
+    local tree_sha
+    tree_sha=$(git -C "$repo_dir" merge-tree --write-tree "$cur_sha" "$other_sha" 2>/dev/null | head -n 1 || true)
+    if [[ "$tree_sha" =~ ^[0-9a-f]{40}$ ]]; then
+        local merge_sha
+        merge_sha=$(git -C "$repo_dir" commit-tree "$tree_sha" -p "$cur_sha" -p "$other_sha" -m "$msg" 2>/dev/null || true)
+        if [[ "$merge_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            git -C "$repo_dir" update-ref "$target_ref" "$merge_sha" "$cur_sha" 2>/dev/null || return 1
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# Helper: merge a ref ($2) into the currently checked-out branch if tracked tree is clean.
+# Prefers --ff-only; falls back to clean 3-way merge (--no-edit) and aborts on any conflict.
+_pr_merge_into_checked_out() {
+    local repo_dir="$1" src_ref="$2" merge_msg="${3:-Sync $src_ref into active branch}"
+    local head_sha src_sha
+    head_sha=$(git -C "$repo_dir" rev-parse --verify HEAD 2>/dev/null || true)
+    src_sha=$(git -C "$repo_dir" rev-parse --verify "$src_ref" 2>/dev/null || true)
+    [ -n "$head_sha" ] && [ -n "$src_sha" ] || return 0
+    [ "$head_sha" = "$src_sha" ] && return 0
+    git -C "$repo_dir" merge-base --is-ancestor "$src_sha" "$head_sha" 2>/dev/null && return 0
+    # Never mutate a dirty tracked working tree
+    if [ -n "$(git -C "$repo_dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+        return 1
+    fi
+    if git -C "$repo_dir" merge --ff-only "$src_ref" >/dev/null 2>&1; then
+        return 0
+    fi
+    if git -C "$repo_dir" merge --no-edit -m "$merge_msg" "$src_ref" >/dev/null 2>&1; then
+        return 0
+    fi
+    git -C "$repo_dir" merge --abort >/dev/null 2>&1 || true
+    return 1
+}
+
+# Keeps local develop, active ecotype/<node>, gitea, and origin synchronized in lockstep.
+# Safe on dirty working trees (skips working-tree merges while still keeping refs/heads/develop
+# and remotes converged via zero-checkout merge-tree). Never force-pushes.
 pr_sync_develop_remotes() {
     local repo_dir="${1:-$LODGE_DIR}"
-    [ -n "${GEORGE_TEST_SANDBOX:-}" ] || [ "${_LODGE_TESTING:-0}" = "1" ] && return 0
+    if [ "${PR_SYNC_ALLOW_IN_TESTS:-0}" != "1" ]; then
+        [ -n "${GEORGE_TEST_SANDBOX:-}" ] || [ "${_LODGE_TESTING:-0}" = "1" ] && return 0
+    fi
     git -C "$repo_dir" rev-parse --git-dir &>/dev/null || return 0
 
     local cur_br
@@ -1941,37 +2009,87 @@ pr_sync_develop_remotes() {
     git -C "$repo_dir" remote get-url gitea &>/dev/null && has_gitea=1
     git -C "$repo_dir" remote get-url origin &>/dev/null && has_origin=1
 
-    [ "$has_gitea" -eq 1 ] && git -C "$repo_dir" fetch gitea "$cur_br" >/dev/null 2>&1 || true
-    [ "$has_origin" -eq 1 ] && GIT_SSH_COMMAND="ssh -o BatchMode=yes" git -C "$repo_dir" fetch origin "$cur_br" >/dev/null 2>&1 || true
+    local _drift_ssh="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2"
+    local _drift_tmo="${PR_DRIFT_GIT_TIMEOUT:-25}"
+    local -a _tmo_cmd=()
+    command -v timeout &>/dev/null && _tmo_cmd=(timeout -k 5 "$_drift_tmo")
 
-    local local_sha gitea_sha origin_sha
-    local_sha=$(git -C "$repo_dir" rev-parse "$cur_br" 2>/dev/null || true)
-    gitea_sha=$(git -C "$repo_dir" rev-parse "gitea/$cur_br" 2>/dev/null || true)
-    origin_sha=$(git -C "$repo_dir" rev-parse "origin/$cur_br" 2>/dev/null || true)
+    local _lock_dir="${GEORGE_DIR:-$repo_dir/.george}/locks"
+    mkdir -p "$_lock_dir" 2>/dev/null || true
 
-    # Fast-forward local branch if either remote is strictly ahead
-    if [ -n "$gitea_sha" ] && [ "$gitea_sha" != "$local_sha" ]; then
-        if git -C "$repo_dir" merge-base --is-ancestor "$local_sha" "$gitea_sha" 2>/dev/null; then
-            git -C "$repo_dir" merge --ff-only "gitea/$cur_br" >/dev/null 2>&1 && local_sha="$gitea_sha" || true
-        fi
-    fi
-    if [ -n "$origin_sha" ] && [ "$origin_sha" != "$local_sha" ]; then
-        if git -C "$repo_dir" merge-base --is-ancestor "$local_sha" "$origin_sha" 2>/dev/null; then
-            git -C "$repo_dir" merge --ff-only "origin/$cur_br" >/dev/null 2>&1 && local_sha="$origin_sha" || true
-        fi
-    fi
+    (
+        flock -w 15 9 || true
 
-    # Push local branch to whichever remote is behind
-    if [ "$has_gitea" -eq 1 ] && [ -n "$local_sha" ] && [ "$local_sha" != "$gitea_sha" ]; then
-        if [ -z "$gitea_sha" ] || git -C "$repo_dir" merge-base --is-ancestor "$gitea_sha" "$local_sha" 2>/dev/null; then
-            LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 git -C "$repo_dir" push --no-verify gitea "$cur_br" >/dev/null 2>&1 || true
+        # 1. Fetch BOTH develop and active ecotype/<node> from available remotes
+        if [ "$has_gitea" -eq 1 ]; then
+            "${_tmo_cmd[@]}" git -C "$repo_dir" fetch gitea develop >/dev/null 2>&1 || true
+            [ "$cur_br" != "develop" ] && "${_tmo_cmd[@]}" git -C "$repo_dir" fetch gitea "$cur_br" >/dev/null 2>&1 || true
         fi
-    fi
-    if [ "$has_origin" -eq 1 ] && [ -n "$local_sha" ] && [ "$local_sha" != "$origin_sha" ]; then
-        if [ -z "$origin_sha" ] || git -C "$repo_dir" merge-base --is-ancestor "$origin_sha" "$local_sha" 2>/dev/null; then
-            LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git -C "$repo_dir" push --no-verify origin "$cur_br" >/dev/null 2>&1 || true
+        if [ "$has_origin" -eq 1 ]; then
+            GIT_SSH_COMMAND="$_drift_ssh" "${_tmo_cmd[@]}" git -C "$repo_dir" fetch origin develop >/dev/null 2>&1 || true
+            [ "$cur_br" != "develop" ] && GIT_SSH_COMMAND="$_drift_ssh" "${_tmo_cmd[@]}" git -C "$repo_dir" fetch origin "$cur_br" >/dev/null 2>&1 || true
         fi
-    fi
+
+        local gitea_dev_sha origin_dev_sha
+        gitea_dev_sha=$(git -C "$repo_dir" rev-parse --verify "refs/remotes/gitea/develop" 2>/dev/null || true)
+        origin_dev_sha=$(git -C "$repo_dir" rev-parse --verify "refs/remotes/origin/develop" 2>/dev/null || true)
+
+        # 2. Reconcile local `develop` with gitea/develop and origin/develop
+        if [ "$cur_br" = "develop" ]; then
+            [ -n "$gitea_dev_sha" ] && _pr_merge_into_checked_out "$repo_dir" "refs/remotes/gitea/develop" "Sync gitea/develop into develop" || true
+            [ -n "$origin_dev_sha" ] && _pr_merge_into_checked_out "$repo_dir" "refs/remotes/origin/develop" "Sync origin/develop into develop" || true
+        else
+            # Checked out on ecotype/<node>: reconcile refs/heads/develop purely without touching
+            # working tree or leaking ecotype-local commits onto develop.
+            [ -n "$gitea_dev_sha" ] && _pr_reconcile_ref_no_checkout "$repo_dir" "refs/heads/develop" "$gitea_dev_sha" "Sync gitea/develop into develop" || true
+            [ -n "$origin_dev_sha" ] && _pr_reconcile_ref_no_checkout "$repo_dir" "refs/heads/develop" "$origin_dev_sha" "Reconcile origin/develop into develop" || true
+        fi
+
+        local local_dev_sha
+        local_dev_sha=$(git -C "$repo_dir" rev-parse --verify "refs/heads/develop" 2>/dev/null || true)
+
+        # 3. If checked out on ecotype/<node>, sync develop + remote ecotype/<node> into active working copy
+        if [ "$cur_br" != "develop" ]; then
+            [ -n "$local_dev_sha" ] && _pr_merge_into_checked_out "$repo_dir" "refs/heads/develop" "Sync develop into ${cur_br}" || true
+            local gitea_eco_sha origin_eco_sha
+            gitea_eco_sha=$(git -C "$repo_dir" rev-parse --verify "refs/remotes/gitea/${cur_br}" 2>/dev/null || true)
+            origin_eco_sha=$(git -C "$repo_dir" rev-parse --verify "refs/remotes/origin/${cur_br}" 2>/dev/null || true)
+            [ -n "$gitea_eco_sha" ] && _pr_merge_into_checked_out "$repo_dir" "refs/remotes/gitea/${cur_br}" "Sync gitea/${cur_br} into ${cur_br}" || true
+            [ -n "$origin_eco_sha" ] && _pr_merge_into_checked_out "$repo_dir" "refs/remotes/origin/${cur_br}" "Sync origin/${cur_br} into ${cur_br}" || true
+        fi
+
+        # 4. Push local `develop` to whichever remote is strictly behind (never --force)
+        if [ -n "$local_dev_sha" ]; then
+            if [ "$has_gitea" -eq 1 ] && [ "$local_dev_sha" != "$gitea_dev_sha" ]; then
+                if [ -z "$gitea_dev_sha" ] || git -C "$repo_dir" merge-base --is-ancestor "$gitea_dev_sha" "$local_dev_sha" 2>/dev/null; then
+                    LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 "${_tmo_cmd[@]}" git -C "$repo_dir" push --no-verify gitea develop >/dev/null 2>&1 || true
+                fi
+            fi
+            if [ "$has_origin" -eq 1 ] && [ "$local_dev_sha" != "$origin_dev_sha" ]; then
+                if [ -z "$origin_dev_sha" ] || git -C "$repo_dir" merge-base --is-ancestor "$origin_dev_sha" "$local_dev_sha" 2>/dev/null; then
+                    LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 GIT_SSH_COMMAND="$_drift_ssh" "${_tmo_cmd[@]}" git -C "$repo_dir" push --no-verify origin develop >/dev/null 2>&1 || true
+                fi
+            fi
+        fi
+
+        # 5. Push active ecotype/<node> to whichever remote is strictly behind (never --force)
+        if [ "$cur_br" != "develop" ]; then
+            local local_eco_sha gitea_eco_sha2 origin_eco_sha2
+            local_eco_sha=$(git -C "$repo_dir" rev-parse --verify "refs/heads/${cur_br}" 2>/dev/null || true)
+            gitea_eco_sha2=$(git -C "$repo_dir" rev-parse --verify "refs/remotes/gitea/${cur_br}" 2>/dev/null || true)
+            origin_eco_sha2=$(git -C "$repo_dir" rev-parse --verify "refs/remotes/origin/${cur_br}" 2>/dev/null || true)
+            if [ "$has_gitea" -eq 1 ] && [ -n "$local_eco_sha" ] && [ "$local_eco_sha" != "$gitea_eco_sha2" ]; then
+                if [ -z "$gitea_eco_sha2" ] || git -C "$repo_dir" merge-base --is-ancestor "$gitea_eco_sha2" "$local_eco_sha" 2>/dev/null; then
+                    LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 "${_tmo_cmd[@]}" git -C "$repo_dir" push --no-verify gitea "$cur_br" >/dev/null 2>&1 || true
+                fi
+            fi
+            if [ "$has_origin" -eq 1 ] && [ -n "$local_eco_sha" ] && [ "$local_eco_sha" != "$origin_eco_sha2" ]; then
+                if [ -z "$origin_eco_sha2" ] || git -C "$repo_dir" merge-base --is-ancestor "$origin_eco_sha2" "$local_eco_sha" 2>/dev/null; then
+                    LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 GIT_SSH_COMMAND="$_drift_ssh" "${_tmo_cmd[@]}" git -C "$repo_dir" push --no-verify origin "$cur_br" >/dev/null 2>&1 || true
+                fi
+            fi
+        fi
+    ) 9>"$_lock_dir/git_repo.lock"
     return 0
 }
 

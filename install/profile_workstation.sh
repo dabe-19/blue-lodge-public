@@ -28,7 +28,8 @@ if command -v docker &>/dev/null; then
 fi
 
 # 2. Configure lodge.conf for Workstation (8B–14B models, local UI)
-CONF_FILE="$LODGE_DIR/.george/lodge.conf"
+mkdir -p "$LODGE_DIR/.george/configs"
+CONF_FILE="$LODGE_DIR/.george/configs/lodge.conf"
 cat >> "$CONF_FILE" << EOF
 
 # ── Developer Workstation Profile ──

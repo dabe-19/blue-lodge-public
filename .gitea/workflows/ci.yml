@@ -12,24 +12,61 @@ on:
       - develop
       - 'ecotype/*'
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 jobs:
+  dedup-gate:
+    name: Deduplicate Lockstep Ecotype Pushes
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - name: Skip duplicate CI when ecotype/* matches develop SHA
+        id: check
+        env:
+          GH_EVENT: ${{ github.event_name }}
+          GH_REF_NAME: ${{ github.ref_name }}
+          GH_SHA: ${{ github.sha }}
+          GITEA_TOK: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          if [ "${GH_EVENT}" = "push" ] && [[ "${GH_REF_NAME}" == ecotype/* ]]; then
+            REPO_URL="${{ github.server_url }}/${{ github.repository }}.git"
+            if [ -n "${GITEA_TOK}" ]; then
+              AUTH_URL=$(printf '%s' "${REPO_URL}" | sed -E "s|^(https?://)|\1x-access-token:${GITEA_TOK}@|")
+            else
+              AUTH_URL="${REPO_URL}"
+            fi
+            DEV_SHA=$(git ls-remote "${AUTH_URL}" refs/heads/develop 2>/dev/null | awk '{print $1}' | head -n 1 || true)
+            if [ -n "${DEV_SHA}" ] && [ "${DEV_SHA}" = "${GH_SHA}" ]; then
+              echo "Skipping duplicate CI on ${GH_REF_NAME}: commit ${GH_SHA} is identical to develop (already gated on develop push)."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+
   syntax-and-lint:
-    name: Shell Syntax & Integrity Check
+    name: Shell, Python, JS, Rust & Hermetic Test Gate
+    needs: dedup-gate
+    if: needs.dedup-gate.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Install Dependencies & Hermetic Bootstrap
         run: |
           bash scripts/ci/bootstrap_env.sh --install-deps
 
-      - name: Verify Bash Syntax
+      - name: Verify Bash Syntax (all active shell scripts)
         run: |
-          echo "Verifying shell syntax across lib/, commands/, scripts/ci/, and tests/..."
-          find lib commands scripts/ci tests -name "*.sh" -exec bash -n {} +
+          echo "Verifying shell syntax across lib/, commands/, scripts/, tests/, deploy/k8s/..."
+          find lib commands scripts tests deploy/k8s -name "*.sh" -not -path "*/archive/*" -type f -exec bash -n {} +
+          bash -n lodge install.sh update.sh
           echo "All shell scripts passed syntax inspection."
 
       - name: Verify Python Syntax & Venv Parity
@@ -40,27 +77,60 @@ jobs:
           find lib scripts okf -name "*.py" -not -path "*/archive/*" -exec python3 -m py_compile {} +
           echo "All active Python modules passed bytecode compilation."
 
-      - name: Verify OKF Graph & Router Parity
+      - name: Verify Frontend JS Syntax & Pure-DOM Contract
         run: |
-          bash tests/test_okf.sh
-          bash tests/test_graph_and_routing_parity.sh
-          bash tests/test_ci_cd_evolution.sh
+          if command -v node &>/dev/null; then
+            find web/static -name "*.js" -not -path "*/vendor/*" -type f -print0 | xargs -0 -n1 node --check
+            for jsf in web/static/js/desk.js web/static/js/fund.js web/static/js/fabric.js web/static/js/forge.js web/static/js/transcript_console.js; do
+              if grep -vE '^[[:space:]]*(//|\*)' "$jsf" | grep -En '\b(innerHTML|outerHTML|document\.write|eval[[:space:]]*\(|alert[[:space:]]*\(|confirm[[:space:]]*\(|prompt[[:space:]]*\()'; then
+                echo "Pure-DOM security violation in $jsf"
+                exit 1
+              fi
+            done
+            echo "All first-party JS files passed syntax & pure-DOM checks."
+          else
+            echo "node not installed in runner; skipping JS syntax check."
+          fi
 
-      - name: Run Diff-Targeted Unit Test Suites
+      - name: Verify OKF Graph, Router Parity & CI Evolution
+        run: |
+          bash scripts/ci/hermetic_test_runner.sh tests/test_okf.sh
+          bash scripts/ci/hermetic_test_runner.sh tests/test_graph_and_routing_parity.sh
+          bash scripts/ci/hermetic_test_runner.sh tests/test_ci_cd_evolution.sh
+
+      - name: Run Standalone Python Unit Suites
+        run: |
+          python3 -m pytest -q \
+            tests/quant_models_test.py \
+            tests/sovereign_fund_test.py \
+            tests/test_discord_media_and_voice.py \
+            tests/test_honeydew_cases.py \
+            tests/test_keystore_send_receive.py \
+            tests/wallet_keystore_test.py
+
+      - name: Run Diff-Targeted Shell Test Suites (Hermetic)
+        env:
+          CI_BASE_SHA: ${{ github.event.before }}
         run: |
           for suite in $(bash scripts/ci/select_tests.sh --ci); do
             echo "Running diff-targeted test suite: tests/${suite}.sh"
-            bash "tests/${suite}.sh"
+            bash scripts/ci/hermetic_test_runner.sh "tests/${suite}.sh"
           done
 
-      - name: Verify Rust Web Crate
+      - name: Verify Rust Web Crate (cargo test)
+        env:
+          CI_BASE_SHA: ${{ github.event.before }}
         run: |
-          if git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -q '^web/' && command -v cargo &>/dev/null; then
-            (cd web && cargo check)
+          _base="${CI_BASE_SHA:-HEAD~1}"
+          git rev-parse --verify "${_base}^{commit}" &>/dev/null || _base="HEAD~1"
+          if git diff --name-only "${_base}...HEAD" 2>/dev/null | grep -q '^web/' && command -v cargo &>/dev/null; then
+            (cd web && cargo test --quiet)
           fi
 
   phytology-verification:
     name: Software Phytology & Living Tissue Verification
+    needs: dedup-gate
+    if: needs.dedup-gate.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -73,17 +143,27 @@ jobs:
       - name: Run Software Phytology Test Suite
         run: |
           echo "Executing software-phytology test harness..."
-          bash tests/test_phytology.sh
+          bash scripts/ci/hermetic_test_runner.sh tests/test_phytology.sh
           echo "Phytology living tissue tests completed successfully."
 
-      - name: Validate Living Tissue Audit
+      - name: Validate Living Tissue Audit & Module Template
         run: |
           echo "Running living tissue diagnostic audit..."
           bash -c "source lib/agents/phytology.sh && phytology_audit"
-          echo "All monitored foliage verified AST healthy."
+          rm -rf /tmp/mod-ci-smoke
+          cp -r templates/mod-starter-template /tmp/mod-ci-smoke
+          find /tmp/mod-ci-smoke -type f -exec sed -i \
+            -e 's/__MOD_ID__/ci-smoke/g' \
+            -e 's/__MOD_NAME__/CI Smoke/g' \
+            -e 's/__MOD_PREFIX__/cismoke/g' {} +
+          python3 lib/tools/module_audit.py /tmp/mod-ci-smoke
+          rm -rf /tmp/mod-ci-smoke
+          echo "All monitored foliage & starter module template verified healthy."
 
   gitflow-guard:
     name: GitFlow Branch Protection Audit
+    needs: dedup-gate
+    if: needs.dedup-gate.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Verify Protected Branches
@@ -93,12 +173,6 @@ jobs:
           GH_REF: ${{ github.ref }}
           GH_REF_NAME: ${{ github.ref_name }}
         run: |
-          # Canonical Three-Tier GitFlow topology:
-          #   develop = Heartwood integration branch, main/master = release-only branches,
-          #   ecotype/* = node-local ecotype branches (hardware/hostPath adaptations).
-          # Unauthorized direct pushes to main are guarded at pre-push (gitflow_protect_main)
-          # and server-side branch protection. This CI gate validates that the workflow only
-          # executes on authorized build branches (main, master, develop, ecotype/*).
           echo "Auditing branch protection rules..."
           TARGET="${GH_BASE:-${GH_REF_NAME:-$GH_REF}}"
           echo "Event: ${GH_EVENT} | Target branch: ${TARGET}"
@@ -113,12 +187,16 @@ jobs:
           esac
           echo "Branch protection policy satisfied."
 
+  ci-failure-notify:
+    name: Emit CI Failure Remediation Hook
+    needs: [syntax-and-lint, phytology-verification, gitflow-guard]
+    if: failure()
+    runs-on: ubuntu-latest
+    steps:
       - name: Emit CI Failure Hook
-        if: failure()
         run: |
           echo "CI Failure encountered on branch ${{ github.ref_name }}."
           curl -sf -X POST "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/issues" \
             -H "Authorization: token ${{ secrets.GITEA_TOKEN }}" \
             -H "Content-Type: application/json" \
             -d "{\"title\":\"[CI Gate Failed] ${{ github.workflow }} failed on ${{ github.ref_name }}\",\"body\":\"**Branch:** ${{ github.ref_name }}\n**Failing Commit:** ${{ github.sha }}\n\nWorkflow run ${{ github.run_number }} failed on commit ${{ github.sha }}. Action: Autonomic GitFlow Remediation triggered.\",\"labels\":[\"ci-failure\",\"needs-remediation\"]}" 2>/dev/null || true
-

@@ -150,19 +150,21 @@ swarm_host() {
     fi
 
     SWARM_ROLE="master"
-    SWARM_NODE_ID="master"
+    local _self_id="${LODGE_NODE_NAME:-$(hostname -s 2>/dev/null || echo lodge-node)}"
+    [ "$_self_id" = "master" ] && _self_id="$(hostname -s 2>/dev/null || echo lodge-node)"
+    SWARM_NODE_ID="$_self_id"
     swarm_save_config
 
-    # Record master in registry (preserve existing workers)
+    # Record coordinator in registry using real node_id (never hardcoded "master")
     local now_ts
     now_ts=$(date '+%Y-%m-%d %H:%M:%S')
     local tmp_reg="${SWARM_REGISTRY}.tmp.$$"
-    jq --arg id "master" \
+    jq --arg id "$SWARM_NODE_ID" \
        --arg role "master" \
        --arg host "$(hostname)" \
        --arg tier "${ACTIVE_TIER:-1}" \
        --arg ts "$now_ts" \
-       '(map(select(.id != $id))) + [{id:$id, role:$role, mode:"master", host:$host, tier:$tier, status:"ONLINE", updated_at:$ts}]' \
+       '(map(select(.id != $id and .id != "master"))) + [{id:$id, role:$role, mode:"coordinator", host:$host, tier:$tier, status:"ONLINE", updated_at:$ts}]' \
        "$SWARM_REGISTRY" > "$tmp_reg" 2>/dev/null && mv "$tmp_reg" "$SWARM_REGISTRY"
 
     # Start Master background listener
@@ -209,6 +211,19 @@ swarm_start_master_listener() {
             kill -TERM "$old_pid" 2>/dev/null || true
             rm -f "$pid_file" 2>/dev/null
         fi
+    fi
+
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1 && \
+       [ -f "$HOME/.config/systemd/user/george-master-listener.service" ]; then
+        if [ "$force_restart" = "1" ]; then
+            systemctl --user restart george-master-listener.service >/dev/null 2>&1 || true
+        elif ! systemctl --user is-active --quiet george-master-listener.service 2>/dev/null; then
+            systemctl --user start george-master-listener.service >/dev/null 2>&1 || true
+        fi
+        local spid
+        spid=$(systemctl --user show -p MainPID --value george-master-listener.service 2>/dev/null || echo "")
+        [ -n "$spid" ] && [ "$spid" != "0" ] && echo "$spid" > "$pid_file"
+        return 0
     fi
 
     if command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
@@ -1111,5 +1126,549 @@ swarm_leave() {
 
     SWARM_ROLE="none"
     swarm_save_config
+    swarm_peer_leave >/dev/null 2>&1 || true
     ui_ok "Swarm node '$SWARM_NODE_ID' disconnected and listeners stopped."
+}
+
+# ── Sovereign Peer Swarm v2 (HMAC-SHA256 + mTLS + Recruit Cooldown + Standby) ──
+_swarm_proto_py() {
+    if [ -x "${LODGE_DIR}/.venv/bin/python" ]; then
+        printf '%s' "${LODGE_DIR}/.venv/bin/python"
+    else
+        printf '%s' "python3"
+    fi
+}
+
+_swarm_publish_signed() {
+    local topic="$1"
+    local json_body="$2"
+    local retain="${3:-0}"
+    local _py signed
+    _py=$(_swarm_proto_py)
+    signed=$(GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_protocol.py" sign --json "$json_body" 2>/dev/null) || return 1
+    if declare -f _mqtt_build_args &>/dev/null && command -v mosquitto_pub &>/dev/null; then
+        _mqtt_build_args
+        local -a _pargs=("${_MQTT_ARGS[@]}" -t "$topic" -q 1 -m "$signed")
+        [ "$retain" = "1" ] && _pargs+=(-r)
+        mosquitto_pub "${_pargs[@]}" >/dev/null 2>&1 || true
+    fi
+}
+
+swarm_peer_host() {
+    local cluster_id="${1:-blue-lodge}"
+    local broker="${2:-${MQTT_BROKER:-127.0.0.1:1883}}"
+    local transport="${3:-hybrid}"
+    local tls_mode="${4:-none}"
+    local policy="${5:-ask_operator}"
+    local _py
+    _py=$(_swarm_proto_py)
+    GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_protocol.py" host \
+        --cluster-id "$cluster_id" --broker "$broker" \
+        --transport "$transport" --tls-mode "$tls_mode" --recruit-policy "$policy"
+}
+
+swarm_peer_invite() {
+    local ttl="${1:-900}"
+    local broker="${2:-}"
+    local _py
+    _py=$(_swarm_proto_py)
+    local -a _args=("$_py" "$LODGE_DIR/lib/agents/swarm_protocol.py" invite --ttl "$ttl")
+    [ -n "$broker" ] && _args+=(--broker "$broker")
+    GEORGE_DIR="$GEORGE_DIR" "${_args[@]}"
+}
+
+swarm_peer_join() {
+    local invite_or_broker="${1:-}"
+    local cluster_id="${2:-}"
+    local psk="${3:-}"
+    local _py
+    _py=$(_swarm_proto_py)
+    if [[ "$invite_or_broker" == lodge-swarm-v1:* ]]; then
+        GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_protocol.py" join --invite "$invite_or_broker"
+    else
+        GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_protocol.py" join \
+            --broker "$invite_or_broker" --cluster-id "${cluster_id:-blue-lodge}" --psk "$psk"
+    fi
+}
+
+swarm_peer_recruit() {
+    local target_node="$1"
+    local reason="${2:-Operator requested swarm collaboration}"
+    local timeout_s="${3:-120}"
+    [ -z "$target_node" ] && { ui_err "Usage: swarm_peer_recruit <target_node> [reason] [timeout_sec]"; return 1; }
+    local _py st cluster broker transport tls_mode node_id
+    _py=$(_swarm_proto_py)
+    st=$(GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_protocol.py" status 2>/dev/null)
+    cluster=$(printf '%s' "$st" | jq -r '.state.cluster_id // empty')
+    broker=$(printf '%s' "$st" | jq -r '.state.broker // empty')
+    transport=$(printf '%s' "$st" | jq -r '.state.transport // "hybrid"')
+    tls_mode=$(printf '%s' "$st" | jq -r '.state.tls_mode // "none"')
+    node_id=$(printf '%s' "$st" | jq -r '.state.node_id // "lodge-node"')
+    [ -z "$cluster" ] && { ui_err "Not hosting/joined to a swarm cluster"; return 1; }
+    local req_json
+    req_json=$(jq -nc \
+        --arg from "$node_id" --arg to "$target_node" --arg cl "$cluster" \
+        --arg br "$broker" --arg rsn "$reason" --arg tr "$transport" \
+        --arg tls "$tls_mode" --argjson tout "$timeout_s" \
+        '{type:"recruit",from_node:$from,target_node:$to,cluster_id:$cl,broker:$br,reason:$rsn,transport:$tr,tls_mode:$tls,timeout_sec:$tout}')
+    _swarm_publish_signed "lodge/swarm/${cluster}/recruit/${target_node}" "$req_json" 0
+    printf '%s\n' "$req_json"
+}
+
+swarm_peer_recruits() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_protocol.py" recruits
+}
+
+swarm_peer_accept_recruit() {
+    local req_id="$1"
+    [ -z "$req_id" ] && { ui_err "Usage: swarm_peer_accept_recruit <request_id>"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_protocol.py" recruit-accept --request-id "$req_id"
+}
+
+swarm_peer_deny_recruit() {
+    local req_id="$1"
+    local reason="${2:-operator_denied}"
+    [ -z "$req_id" ] && { ui_err "Usage: swarm_peer_deny_recruit <request_id> [reason]"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_protocol.py" recruit-deny --request-id "$req_id" --reason "$reason"
+}
+
+swarm_peer_clear_cooldown() {
+    local from_node="$1"
+    [ -z "$from_node" ] && { ui_err "Usage: swarm_peer_clear_cooldown <from_node>"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_protocol.py" recruit-clear-cooldown --from-node "$from_node"
+}
+
+swarm_peer_standby() {
+    local reason="${1:-operator}"
+    local _py
+    _py=$(_swarm_proto_py)
+    local out
+    out=$(GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_protocol.py" standby --reason "$reason")
+    # Put local shared endpoint slots in STANDBY as well
+    if [ -f "$LODGE_DIR/lib/ipc/lease_manager.py" ]; then
+        local _eps
+        _eps=$(GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/core/endpoints_store.py" show 2>/dev/null | jq -r '.endpoints | to_entries[] | select(.value.kind == "local_managed") | .key' 2>/dev/null || true)
+        local _eid
+        for _eid in $_eps; do
+            GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/ipc/lease_manager.py" standby --endpoint "$_eid" --reason "$reason" >/dev/null 2>&1 || true
+        done
+    fi
+    printf '%s\n' "$out"
+}
+
+swarm_peer_resume() {
+    local _py
+    _py=$(_swarm_proto_py)
+    local out
+    out=$(GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_protocol.py" resume)
+    if [ -f "$LODGE_DIR/lib/ipc/lease_manager.py" ]; then
+        local _eps
+        _eps=$(GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/core/endpoints_store.py" show 2>/dev/null | jq -r '.endpoints | to_entries[] | select(.value.kind == "local_managed") | .key' 2>/dev/null || true)
+        local _eid
+        for _eid in $_eps; do
+            GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/ipc/lease_manager.py" resume --endpoint "$_eid" >/dev/null 2>&1 || true
+        done
+    fi
+    printf '%s\n' "$out"
+}
+
+swarm_peer_leave() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_protocol.py" leave
+}
+
+swarm_peer_status() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_protocol.py" status
+}
+
+# ── Sovereign Swarm Control-Plane & Agent-Mesh Daemon Helpers ─────────
+swarm_daemon_start() {
+    local cluster_id="${1:-}"
+    local broker="${2:-}"
+    local _py pid_file log_file
+    _py=$(_swarm_proto_py)
+    mkdir -p "$GEORGE_DIR/swarm"
+    pid_file="$GEORGE_DIR/swarm/daemon.pid"
+    log_file="$GEORGE_DIR/swarm/daemon.log"
+    if [ -f "$pid_file" ]; then
+        local old_pid
+        old_pid=$(cat "$pid_file" 2>/dev/null || true)
+        if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+            ui_ok "Swarm control-plane daemon already running (pid=$old_pid)"
+            return 0
+        fi
+    fi
+    local -a _args=("$_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" serve)
+    [ -n "$cluster_id" ] && _args+=(--cluster-id "$cluster_id")
+    [ -n "$broker" ] && _args+=(--broker "$broker")
+    GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" nohup "${_args[@]}" >> "$log_file" 2>&1 </dev/null &
+    local dpid=$!
+    echo "$dpid" > "$pid_file"
+    ui_ok "Started swarm control-plane & agent-mesh daemon (pid=$dpid, log=$log_file)"
+}
+
+swarm_daemon_stop() {
+    local pid_file="$GEORGE_DIR/swarm/daemon.pid"
+    if [ -f "$pid_file" ]; then
+        local dpid
+        dpid=$(cat "$pid_file" 2>/dev/null || true)
+        if [ -n "$dpid" ]; then
+            pkill -TERM -P "$dpid" 2>/dev/null || true
+            kill -TERM "$dpid" 2>/dev/null || true
+        fi
+        rm -f "$pid_file"
+        ui_ok "Stopped swarm control-plane daemon"
+    else
+        ui_dim "Swarm control-plane daemon not running"
+    fi
+}
+
+swarm_daemon_status() {
+    local pid_file="$GEORGE_DIR/swarm/daemon.pid"
+    if [ -f "$pid_file" ]; then
+        local dpid
+        dpid=$(cat "$pid_file" 2>/dev/null || true)
+        if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+            echo "RUNNING pid=$dpid"
+            return 0
+        fi
+    fi
+    echo "STOPPED"
+    return 1
+}
+
+swarm_ping() {
+    local target="$1"
+    local wait_s="${2:-5}"
+    [ -z "$target" ] && { ui_err "Usage: /swarm ping <node_id> [wait_sec]"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" ping --target "$target" --wait "$wait_s"
+}
+
+swarm_announce() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" announce
+}
+
+swarm_chat_send() {
+    local msg="$1"
+    local to_node="${2:-}"
+    local agent="${3:-antigravity}"
+    [ -z "$msg" ] && { ui_err "Usage: /swarm chat <message>"; return 1; }
+    local -a _args=("$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" chat-send --message "$msg" --agent "$agent")
+    [ -n "$to_node" ] && _args+=(--to "$to_node")
+    GEORGE_DIR="$GEORGE_DIR" "${_args[@]}"
+}
+
+swarm_chat_inbox() {
+    local limit="${1:-20}"
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" chat-inbox --limit "$limit"
+}
+
+# ── Swarm v2.3 Dual-Ring, Blended Ranking & Automated Swarm CA Helpers ───────
+swarm_ca_init() {
+    local cn="${1:-BlueLodge-Swarm-Root-CA}"
+    local _py
+    _py=$(_swarm_proto_py)
+    GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_ca.py" init-ca --cn "$cn" && \
+    GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_ca.py" issue-broker && \
+    GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_ca.py" write-mosquitto-config
+}
+
+swarm_ca_status() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_ca.py" status
+}
+
+swarm_ca_revoke() {
+    local target="$1"
+    [ -z "$target" ] && { ui_err "Usage: /swarm ca-revoke <node_id>"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_ca.py" revoke --node-id "$target"
+}
+
+swarm_csr_enroll() {
+    local invite_tok="$1"
+    [ -z "$invite_tok" ] && { ui_err "Usage: /swarm enroll <lodge-swarm-v1:...>"; return 1; }
+    printf '{"invite":"%s"}' "$invite_tok" | \
+        GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_protocol.py" join --stdin
+}
+
+swarm_rings() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_protocol.py" rings
+}
+
+swarm_ranks() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_protocol.py" ranks
+}
+
+# ── Swarm v2.4 Autonomous Peer Dialogue Helpers ──────────────────────────────
+swarm_dialogue_config() {
+    local sub="${1:-show}"
+    shift 2>/dev/null || true
+    local _py
+    _py=$(_swarm_proto_py)
+    case "$sub" in
+        reset)
+            GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-config --reset
+            ;;
+        set)
+            local -a _args=("$_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-config)
+            local _kv
+            for _kv in "$@"; do
+                [ -n "$_kv" ] && _args+=(--set "$_kv")
+            done
+            GEORGE_DIR="$GEORGE_DIR" "${_args[@]}"
+            ;;
+        show|"")
+            GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-config
+            ;;
+        *)
+            if [[ "$sub" == *=* ]]; then
+                local -a _args=("$_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-config --set "$sub")
+                local _kv
+                for _kv in "$@"; do
+                    [ -n "$_kv" ] && _args+=(--set "$_kv")
+                done
+                GEORGE_DIR="$GEORGE_DIR" "${_args[@]}"
+            else
+                ui_err "Usage: /swarm dialogue config [show | set KEY=VAL ... | reset]"
+                return 1
+            fi
+            ;;
+    esac
+}
+
+swarm_dialogue_threads() {
+    local arg1="${1:-20}"
+    local _py
+    _py=$(_swarm_proto_py)
+    if [[ "$arg1" =~ ^[0-9]+$ ]]; then
+        GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-threads --limit "$arg1"
+    else
+        GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-threads --thread-id "$arg1"
+    fi
+}
+
+swarm_dialogue_sweep() {
+    local flag="${1:-}"
+    local -a _args=("$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-sweep)
+    [ "$flag" = "--force" ] || [ "$flag" = "force" ] && _args+=(--force)
+    GEORGE_DIR="$GEORGE_DIR" "${_args[@]}"
+}
+
+swarm_dialogue_checkin() {
+    local peer="${1:-auto}"
+    local flag="${2:-}"
+    local -a _args=("$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-checkin --peer "$peer")
+    [ "$flag" = "--force" ] || [ "$flag" = "force" ] && _args+=(--force)
+    GEORGE_DIR="$GEORGE_DIR" "${_args[@]}"
+}
+
+swarm_dialogue_close() {
+    local tid="$1"
+    [ -z "$tid" ] && { ui_err "Usage: /swarm dialogue close <thread_id>"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-close --thread-id "$tid"
+}
+
+swarm_dialogue_mute() {
+    local tid="$1"
+    [ -z "$tid" ] && { ui_err "Usage: /swarm dialogue mute <thread_id>"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-mute --thread-id "$tid"
+}
+
+swarm_dialogue_approve() {
+    local tid="$1"
+    [ -z "$tid" ] && { ui_err "Usage: /swarm dialogue approve <thread_id>"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" dialogue-approve-memory --thread-id "$tid"
+}
+
+# ── Idle Living & William James Curiosity Engine Controls ────────────────────
+swarm_curiosity_status() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" curiosity-status
+}
+
+swarm_curiosity_queue() {
+    local limit="${1:-20}"
+    [[ "$limit" =~ ^[0-9]+$ ]] || limit=20
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" curiosity-queue --limit "$limit"
+}
+
+swarm_curiosity_mine() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" curiosity-mine
+}
+
+swarm_curiosity_seed() {
+    local topic="$1"
+    local tpl="${2:-hypothesis_debate}"
+    local peer="${3:-auto}"
+    [ -z "$topic" ] && { ui_err "Usage: /swarm curiosity seed <topic>"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" curiosity-seed \
+        --topic="$topic" --template "$tpl" --peer "$peer"
+}
+
+swarm_curiosity_run() {
+    local flag="${1:-}"
+    local peer="${2:-auto}"
+    local -a _args=("$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" curiosity-run --peer "$peer")
+    [ "$flag" = "--force" ] || [ "$flag" = "force" ] && _args+=(--force)
+    GEORGE_DIR="$GEORGE_DIR" "${_args[@]}"
+}
+
+swarm_curiosity_profile() {
+    local prof="$1"
+    [ -z "$prof" ] && { ui_err "Usage: /swarm curiosity profile <rhythmic|high_activity|balanced_shift|circadian|off>"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" curiosity-profile --profile "$prof"
+}
+
+swarm_curiosity_pause() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" curiosity-pause
+}
+
+swarm_curiosity_resume() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" curiosity-resume
+}
+
+swarm_curiosity_traces() {
+    local limit="${1:-20}"
+    [[ "$limit" =~ ^[0-9]+$ ]] || limit=20
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" curiosity-traces --limit "$limit"
+}
+
+swarm_curiosity_pace() {
+    local -a args=(curiosity-pace)
+    local tok k v
+    for tok in "$@"; do
+        case "$tok" in
+            reset|--reset) args+=(--reset) ;;
+            interval=*|interval_sec=*) args+=(--interval-sec "${tok#*=}") ;;
+            dwell=*|dwell_sec=*) args+=(--dwell-sec "${tok#*=}") ;;
+            budget=*|daily_budget=*) args+=(--daily-budget "${tok#*=}") ;;
+            sweep=*|sweep_sec=*) args+=(--sweep-sec "${tok#*=}") ;;
+            cooldown=*|wake_cooldown=*) args+=(--wake-cooldown-sec "${tok#*=}") ;;
+            checkin=*|checkin_sec=*) args+=(--checkin-sec "${tok#*=}") ;;
+        esac
+    done
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" "${args[@]}"
+}
+
+swarm_proposals_list() {
+    local status="${1:-all}" limit="${2:-30}"
+    [[ "$limit" =~ ^[0-9]+$ ]] || limit=30
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" proposals-list --status "$status" --limit "$limit"
+}
+
+swarm_proposals_show() {
+    local key="$1"
+    [ -z "$key" ] && { ui_err "Usage: /swarm proposals show <SP-XXXXXX>"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" proposals-show --key "$key"
+}
+
+swarm_proposals_accept() {
+    local key="$1" worker="${2:-}" model="${3:-}"
+    [ -z "$key" ] && { ui_err "Usage: /swarm proposals accept <SP-XXXXXX> [lodge|agy|auto] [agy_model]"; return 1; }
+    local -a args=(proposals-accept --key "$key" --approved-by "cli")
+    [ -n "$worker" ] && args+=(--worker "$worker")
+    [ -n "$model" ] && args+=(--model "$model")
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" "${args[@]}"
+}
+
+swarm_proposals_reject() {
+    local key="$1"; shift || true
+    local reason="${*:-Rejected via CLI}"
+    [ -z "$key" ] && { ui_err "Usage: /swarm proposals reject <SP-XXXXXX> [reason]"; return 1; }
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" proposals-reject --key "$key" --reason "$reason" --rejected-by "cli"
+}
+
+swarm_proposals_config() {
+    local -a args=(proposals-config)
+    local tok
+    for tok in "$@"; do
+        if [ "$tok" = "reset" ] || [ "$tok" = "--reset" ]; then
+            args+=(--reset)
+        elif [[ "$tok" == *=* ]]; then
+            args+=(--set "$tok")
+        fi
+    done
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" "${args[@]}"
+}
+
+swarm_offload_status() {
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" offload-status
+}
+
+swarm_offload_config() {
+    local -a args=(offload-config)
+    local tok
+    for tok in "$@"; do
+        if [ "$tok" = "reset" ] || [ "$tok" = "--reset" ]; then
+            args+=(--reset)
+        elif [[ "$tok" == *=* ]]; then
+            args+=(--set "$tok")
+        fi
+    done
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" "${args[@]}"
+}
+
+swarm_offload_enqueue() {
+    local wclass="${1:-web_research}" caps="${2:-web_search}"
+    shift 2 2>/dev/null || true
+    local obj="$*"
+    [ -z "$obj" ] && { ui_err "Usage: /swarm offload enqueue <class> <caps_csv> <objective>"; return 1; }
+    local -a args=(offload-enqueue --workload-class "$wclass" --objective "$obj")
+    [ -n "$caps" ] && [ "$caps" != "-" ] && args+=(--require-cap "$caps")
+    GEORGE_DIR="$GEORGE_DIR" "$(_swarm_proto_py)" "$LODGE_DIR/lib/agents/swarm_daemon.py" "${args[@]}"
+}
+
+# ── Non-Blocking Post-Merge Swarm Fleet Auto-Sync ────────────────────────────
+# Triggered after a verified PR merge into `develop`. Runs detached in the background
+# so an offline or WIP-dirty peer NEVER stalls a PR merge:
+# 1) Mirrors local `develop` -> `origin/develop` (FF-only, never --force) if ahead.
+# 2) Dispatches zero-touch `task-code-sync --peer all --branch develop` over mTLS MQTT.
+#    Peers with dirty tracked WIP safely decline (`dirty_working_tree`) on their side.
+# Disable anytime with SWARM_AUTO_SYNC_ON_MERGE=0.
+swarm_auto_sync_fleet_async() {
+    local branch="${1:-develop}"
+    local reason="${2:-pr_merge}"
+    [ "${SWARM_AUTO_SYNC_ON_MERGE:-1}" = "0" ] && return 0
+    [ "$branch" = "develop" ] || return 0
+
+    local gdir="${GEORGE_DIR:-$LODGE_DIR/.george}"
+    local state_f="$gdir/swarm/state.json"
+    [ -f "$state_f" ] || return 0
+    local role
+    role=$(jq -r '.role // "solo"' "$state_f" 2>/dev/null || echo "solo")
+    [ "$role" = "solo" ] || [ "$role" = "standby" ] && return 0
+
+    local log_f="$gdir/swarm/auto_sync.log"
+    local py_bin
+    py_bin=$(_swarm_proto_py)
+    local daemon_py="${SWARM_AUTO_SYNC_DAEMON_PY:-$LODGE_DIR/lib/agents/swarm_daemon.py}"
+    [ -f "$daemon_py" ] || return 0
+
+    mkdir -p "$gdir/swarm" 2>/dev/null || true
+    (
+        _ts=$(date '+%Y-%m-%d %H:%M:%S')
+        echo "[$_ts] [AUTO-SYNC] Triggered (reason=$reason branch=$branch)" >> "$log_f"
+        if [ "${SWARM_AUTO_SYNC_SKIP_GIT_PUSH:-0}" != "1" ]; then
+            # Reconcile local develop, active ecotype/<node>, gitea, and origin in lockstep first
+            # so peer commits on origin/develop never cause a non-fast-forward push rejection.
+            declare -f pr_sync_develop_remotes &>/dev/null || source "$LODGE_DIR/lib/agents/pr.sh" 2>/dev/null || true
+            if declare -f pr_sync_develop_remotes &>/dev/null; then
+                pr_sync_develop_remotes "$LODGE_DIR" >> "$log_f" 2>&1 || true
+            fi
+            if git -C "$LODGE_DIR" remote get-url origin >/dev/null 2>&1; then
+                _loc=$(git -C "$LODGE_DIR" rev-parse "refs/heads/$branch" 2>/dev/null || true)
+                _rem=$(git -C "$LODGE_DIR" rev-parse "refs/remotes/origin/$branch" 2>/dev/null || true)
+                if [ -n "$_loc" ] && [ "$_loc" != "$_rem" ]; then
+                    if ! git -C "$LODGE_DIR" push --no-verify origin "$branch" >> "$log_f" 2>&1; then
+                        echo "[$_ts] [AUTO-SYNC] WARN: origin/$branch push failed; skipping remote peer code_sync" >> "$log_f"
+                        exit 0
+                    fi
+                fi
+            fi
+        fi
+        _res=$(GEORGE_DIR="$gdir" "$py_bin" "$daemon_py" task-code-sync --peer all --remote origin --branch "$branch" --wait 45 2>&1)
+        echo "[$_ts] [AUTO-SYNC] Result: $_res" >> "$log_f"
+        if printf '%s' "$_res" | jq -e 'any(.results[]?; .web_rebuild_recommended == true)' >/dev/null 2>&1; then
+            _peers=$(printf '%s' "$_res" | jq -r '[.results[]? | select(.web_rebuild_recommended == true) | (.executor // .peer)] | join(",")' 2>/dev/null)
+            echo "[$_ts] [AUTO-SYNC] NOTICE: web Rust/UI changed — george-web rebuild recommended on peer(s): ${_peers}" >> "$log_f"
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+    return 0
 }

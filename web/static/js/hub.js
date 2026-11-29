@@ -181,6 +181,14 @@
         if (e.n_ctx_train) tags.push(el('span', { cls: 'meta-tag', text: `trained ${ctxLabel(e.n_ctx_train)}` }));
         if (e.modalities && e.modalities.vision) tags.push(el('span', { cls: 'meta-tag', text: 'vision' }));
         if (e.slots) tags.push(el('span', { cls: 'meta-tag', text: `${e.slots} slot${e.slots > 1 ? 's' : ''}` }));
+        if (Array.isArray(e.lora_adapters) && e.lora_adapters.length) {
+          e.lora_adapters.forEach((la) => {
+            if (la && Number(la.scale) > 0) {
+              const nm = la.name || String(la.path || '').split('/').pop() || 'adapter';
+              tags.push(el('span', { cls: 'meta-tag wb-ok', text: `LoRA: ${nm} (×${la.scale})`, title: la.path || nm }));
+            }
+          });
+        }
         tags.push(el('span', { cls: 'meta-tag', text: e.url }));
         body.append(el('div', { cls: 'wb-serving-row' }, [
           el('div', { cls: 'wb-serving-model', text: e.ok ? name : `${name} (not responding)` }),
@@ -739,7 +747,11 @@
 
   async function draft(provider, repo, quant, ctx, kv) {
     try {
-      const r = await api('POST', '/api/hub/draft', { provider, repo, quant, ctx, kv, with_mmproj: $('hubWithMmproj').checked });
+      const r = await api('POST', '/api/hub/draft', {
+        provider, repo, quant, ctx, kv,
+        with_mmproj: $('hubWithMmproj') ? $('hubWithMmproj').checked : false,
+        with_draft: $('hubWithDraft') ? $('hubWithDraft').checked : false,
+      });
       const p = r.profile || r;
       log(`drafted "${p.name}": review it, approve, then DOWNLOAD`);
       await loadProfiles();
@@ -789,7 +801,8 @@
     ['server', 'cache_type_k', 'KV cache K', ['f16', 'bf16', 'q8_0', 'q5_1', 'q5_0', 'q4_1', 'q4_0', 'iq4_nl']],
     ['server', 'cache_type_v', 'KV cache V', ['f16', 'bf16', 'q8_0', 'q5_1', 'q5_0', 'q4_1', 'q4_0', 'iq4_nl']],
     ['server', 'flash_attn', 'Flash attention', 'bool'], ['server', 'parallel', 'Parallel slots', 'int'],
-    ['server', 'threads', 'CPU threads', 'int'], ['server', 'draft_max', 'Draft tokens (max)', 'int'],
+    ['server', 'threads', 'CPU threads', 'int'], ['server', 'spec_type', 'Speculative mode', ['draft-mtp', 'ngram-simple', 'ngram-map-k']],
+    ['server', 'draft_max', 'Draft tokens (max)', 'int'],
     ['server', 'reasoning_budget', 'Reasoning budget (-1 = unlimited)', 'int'],
     ['sampling', 'temperature', 'Temperature', 'float'], ['sampling', 'top_p', 'Top-p', 'float'],
     ['sampling', 'top_k', 'Top-k', 'int'], ['sampling', 'min_p', 'Min-p', 'float'],
@@ -937,9 +950,12 @@
   async function activate(name, dry) {
     log(`${dry ? 'dry-run' : 'activating'} "${name}"…${dry ? '' : ' (loading a model can take minutes)'}`);
     try {
-      const r = await fetch(`/api/hub/profile/${encodeURIComponent(name)}/activate`, {
+      const resp = await fetch(`/api/hub/profile/${encodeURIComponent(name)}/activate`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dry_run: dry }),
-      }).then((x) => x.json());
+      });
+      const txt = await resp.text();
+      let r = {};
+      try { r = JSON.parse(txt); } catch (_) { r = { status: resp.ok ? 'ok' : 'error', error: txt.slice(0, 300) || `HTTP ${resp.status}` }; }
       log(`${r.status || 'error'}: ${(r.output || '').trim()}${r.stderr ? `\n${r.stderr.trim()}` : ''}${r.error || ''}`);
     } catch (e) { log(`activate failed: ${e.message}`); }
     if (!dry) { await loadServer(); renderLibrary(); }

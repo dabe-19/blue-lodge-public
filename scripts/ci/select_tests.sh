@@ -16,9 +16,17 @@ if [ "${1:-}" = "--stdin" ]; then
     changed_files=$(cat)
 elif [ "${1:-}" = "--ci" ]; then
     ci_mode=1
-    if git -C "$LODGE_DIR" rev-parse --verify origin/develop &>/dev/null && \
-       [ "$(git -C "$LODGE_DIR" rev-parse HEAD 2>/dev/null)" != "$(git -C "$LODGE_DIR" rev-parse origin/develop 2>/dev/null)" ]; then
-        changed_files=$(git -C "$LODGE_DIR" diff --name-only origin/develop...HEAD 2>/dev/null || git -C "$LODGE_DIR" diff --name-only HEAD~1 HEAD 2>/dev/null || true)
+    _base_ref=""
+    if [ -n "${CI_BASE_SHA:-}" ] && git -C "$LODGE_DIR" rev-parse --verify "${CI_BASE_SHA}^{commit}" &>/dev/null; then
+        _base_ref="$CI_BASE_SHA"
+    elif [ -n "${GITHUB_BASE_REF:-}" ] && git -C "$LODGE_DIR" rev-parse --verify "origin/${GITHUB_BASE_REF}" &>/dev/null; then
+        _base_ref="origin/${GITHUB_BASE_REF}"
+    elif git -C "$LODGE_DIR" rev-parse --verify origin/develop &>/dev/null && \
+         [ "$(git -C "$LODGE_DIR" rev-parse HEAD 2>/dev/null)" != "$(git -C "$LODGE_DIR" rev-parse origin/develop 2>/dev/null)" ]; then
+        _base_ref="origin/develop"
+    fi
+    if [ -n "$_base_ref" ]; then
+        changed_files=$(git -C "$LODGE_DIR" diff --name-only "${_base_ref}...HEAD" 2>/dev/null || git -C "$LODGE_DIR" diff --name-only HEAD~1 HEAD 2>/dev/null || true)
     else
         changed_files=$(git -C "$LODGE_DIR" diff --name-only HEAD~1 HEAD 2>/dev/null || true)
     fi
@@ -68,11 +76,23 @@ while IFS= read -r f; do
         lib/ipc/event_bus.sh)
             _add_suite "test_event_bus"
             ;;
-        lib/agents/pr.sh|lib/agents/remediation.sh|lib/agents/subagents.sh|lib/sys/cron.sh|scripts/ci/*|.gitea/workflows/*)
+        lib/agents/pr.sh|lib/agents/remediation.sh|lib/agents/subagents.sh|lib/sys/cron.sh|scripts/ci/*|.gitea/workflows/*|.github/workflows/*)
             _add_suite "test_ci_cd_evolution"
             ;;
-        lib/tools/trading/*|lib/tools/cardano_*|tests/trading_policy_checks.py)
+        lib/tools/trading/*|lib/tools/cardano_*|tests/trading_policy_checks.py|tests/trading_safety_checks.py)
             _add_suite "test_trading_policy"
+            _add_suite "test_trading_safety"
+            ;;
+        lib/memory/*|data/schemas/recall.sql|scripts/cron_system/scene_sync_catchup.sh|scripts/cron_system/journal_decay.sh)
+            _add_suite "test_scenes"
+            _add_suite "test_flow"
+            _add_suite "test_journal_decay"
+            ;;
+        scripts/training/*|configs/playbooks/*|scripts/cron_system/training_watchdog.sh|lib/tools/model_hub/training.py)
+            _add_suite "test_training_pipeline"
+            ;;
+        lib/agents/swarm_*|lib/agents/swarm.sh)
+            _add_suite "test_swarm_dual_ring_mtls"
             ;;
     esac
 done <<< "$changed_files"

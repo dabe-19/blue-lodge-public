@@ -16,10 +16,12 @@ RUN apt-get update -qq && \
         curl \
         git \
         jq \
+        openssh-client \
         sqlite3 \
         ripgrep \
         zstd \
         poppler-utils \
+        ffmpeg \
         procps \
         mosquitto-clients \
         python3 \

@@ -163,6 +163,9 @@ fn requires_token(method: &Method, path: &str) -> bool {
     if path == "/api/modules/hunting-buddy/mobile/beacon" {
         return false; // authenticated inside handler via X-Lodge-Token OR SHA-256 verified X-Beacon-Token
     }
+    if path == "/api/swarm/enroll" && *method == Method::POST {
+        return false; // authenticated inside handler via single-use SHA-256 enrollment token + rate limit
+    }
     if path.starts_with("/api/wallet/") {
         return true; // all wallet routes, including reads (addresses, keystore listing)
     }
@@ -547,6 +550,9 @@ mod tests {
         assert!(!requires_token(&Method::POST, "/api/session/pair"));
         assert!(!requires_token(&Method::POST, "/api/webhooks/discord"));
         assert!(!requires_token(&Method::POST, "/api/modules/hunting-buddy/mobile/beacon"));
+        assert!(!requires_token(&Method::POST, "/api/swarm/enroll"));
+        assert!(requires_token(&Method::POST, "/api/swarm/ca/init"));
+        assert!(requires_token(&Method::POST, "/api/swarm/ca/revoke"));
         assert!(requires_token(&Method::POST, "/api/chat"));
         assert!(requires_token(&Method::POST, "/api/tasks/launch"));
         assert!(requires_token(&Method::POST, "/api/cron/run"));

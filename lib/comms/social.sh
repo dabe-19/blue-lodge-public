@@ -1879,7 +1879,7 @@ social_status() {
 discord_mentions_poll() {
     local token; token=$(api_get_key "DISCORD_BOT_TOKEN" 2>/dev/null)
     [ -z "$token" ] && { ui_dim "  Discord sweep: DISCORD_BOT_TOKEN not configured."; return 0; }
-    local me_resp; me_resp=$(curl -s "https://discord.com/api/v10/users/@me" -H "Authorization: Bot $token" 2>/dev/null)
+    local me_resp; me_resp=$(curl -4 -s --connect-timeout 8 --max-time 15 "https://discord.com/api/v10/users/@me" -H "Authorization: Bot $token" 2>/dev/null)
     local bot_id bot_name
     bot_id=$(echo "$me_resp" | jq -r .id 2>/dev/null); bot_name=$(echo "$me_resp" | jq -r .username 2>/dev/null)
     [ -z "$bot_id" ] || [ "$bot_id" = "null" ] && { ui_dim "  Discord sweep: Could not authenticate bot token."; return 0; }
@@ -1892,7 +1892,7 @@ discord_mentions_poll() {
     local mentions_found=0
     while IFS='|' read -r ch_name ch_id; do
         [ -z "$ch_id" ] && continue
-        local msgs; msgs=$(curl -s "https://discord.com/api/v10/channels/$ch_id/messages?limit=5" -H "Authorization: Bot $token" 2>/dev/null)
+        local msgs; msgs=$(curl -4 -s --connect-timeout 8 --max-time 15 "https://discord.com/api/v10/channels/$ch_id/messages?limit=5" -H "Authorization: Bot $token" 2>/dev/null)
         local mentions; mentions=$(echo "$msgs" | jq -c --arg bid "$bot_id" '.[]? | select(.author.id != $bid and (.content | contains("<@" + $bid + ">") or contains("<@!" + $bid + ">")))' 2>/dev/null || true)
         if [ -n "$mentions" ]; then
             while IFS= read -r m; do

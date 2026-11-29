@@ -5,12 +5,13 @@
 # the blue-lodge Kubernetes deployment.
 #
 # Usage:
-#   ./scripts/infra/k8s_deploy.sh up                 # Render & apply all deploy/k8s manifests
-#   ./scripts/infra/k8s_deploy.sh render             # Render node-local manifests into deploy/k8s/.rendered/
-#   ./scripts/infra/k8s_deploy.sh build [all|web|inference]  # Build images into k3s
-#   ./scripts/infra/k8s_deploy.sh status             # Show pods, services, ingresses & GPU
-#   ./scripts/infra/k8s_deploy.sh restart [service]  # Rollout restart workload(s)
-#   ./scripts/infra/k8s_deploy.sh down               # Scale down workloads
+#   ./scripts/infra/k8s_deploy.sh up [--with-tyler]                  # Render & apply deploy/k8s manifests (+ optional sidecars)
+#   ./scripts/infra/k8s_deploy.sh render                             # Render node-local manifests into deploy/k8s/.rendered/
+#   ./scripts/infra/k8s_deploy.sh build [all|web|inference|tyler]    # Build images into k3s
+#   ./scripts/infra/k8s_deploy.sh status                             # Show pods, services, ingresses, inference & swarm
+#   ./scripts/infra/k8s_deploy.sh restart [service]                  # Rollout restart workload(s)
+#   ./scripts/infra/k8s_deploy.sh down                               # Scale down workloads & stop builder pod
+#   ./scripts/infra/k8s_deploy.sh clean [--delete-namespace]         # Remove builder pod, rendered manifests (& optional namespace)
 
 set -euo pipefail
 
@@ -138,17 +139,31 @@ case "$cmd" in
                 "--opt" "filename=Dockerfile.cuda-sandbox" \
                 "--opt" "build-arg:CUDA_ARCHITECTURES=${CUDA_ARCH}"
         fi
+        if [ "$target" = "tyler" ] || [ "$target" = "kali-tyler" ]; then
+            _build_into_k3s "george-kali-tyler:latest" "/workspace/containers/kali-tyler" "/workspace/containers/kali-tyler"
+        fi
         ;;
     render)
         _render_manifests
         _ok "Rendered node-local manifests into ${K8S_MANIFEST_DIR}"
         ;;
     up|start|apply)
+        shift || true
+        with_tyler=0
+        for arg in "$@"; do
+            case "$arg" in
+                --with-tyler|--tyler) with_tyler=1 ;;
+            esac
+        done
         _render_manifests
         _info "Applying rendered Blue Lodge Kubernetes manifests (${K8S_MANIFEST_DIR}) to namespace '${K8S_NS}'..."
         for f in "$K8S_MANIFEST_DIR"/[0-9]*.yaml; do
             kubectl apply -f "$f"
         done
+        if [ "$with_tyler" -eq 1 ] && [ -f "$K8S_MANIFEST_DIR/optional/06-kali-tyler.yaml" ]; then
+            _info "Applying optional sidecar: george-kali-tyler..."
+            kubectl apply -f "$K8S_MANIFEST_DIR/optional/06-kali-tyler.yaml"
+        fi
         _ok "All manifests applied to namespace '${K8S_NS}'."
         kubectl -n "$K8S_NS" get pods,svc,ingress
         ;;
@@ -158,6 +173,8 @@ case "$cmd" in
             kubectl -n "$K8S_NS" rollout restart deploy/george-inference deploy/george-searxng deploy/george-mosquitto deploy/george-web
         elif [ "$svc" = "web" ] || [ "$svc" = "george-web" ]; then
             kubectl -n "$K8S_NS" rollout restart deploy/george-web
+        elif [ "$svc" = "tyler" ] || [ "$svc" = "kali-tyler" ]; then
+            kubectl -n "$K8S_NS" rollout restart deploy/george-kali-tyler
         else
             kubectl -n "$K8S_NS" rollout restart "deploy/${svc}"
         fi
@@ -165,13 +182,43 @@ case "$cmd" in
     down|stop)
         _info "Scaling down workloads in namespace '${K8S_NS}'..."
         kubectl -n "$K8S_NS" scale deploy/george-inference deploy/george-searxng deploy/george-mosquitto deploy/george-web --replicas=0 || true
+        kubectl -n "$K8S_NS" scale deploy/george-kali-tyler --replicas=0 2>/dev/null || true
+        kubectl -n "$K8S_NS" delete pod george-image-builder --ignore-not-found >/dev/null 2>&1 || true
+        _ok "Workloads scaled down and builder pod removed."
+        ;;
+    clean|teardown)
+        shift || true
+        del_ns=0
+        for arg in "$@"; do
+            [ "$arg" = "--delete-namespace" ] && del_ns=1
+        done
+        _info "Cleaning Blue Lodge k3s build artifacts & builder pod..."
+        kubectl -n "$K8S_NS" delete pod george-image-builder --ignore-not-found >/dev/null 2>&1 || true
+        rm -rf "$LODGE_DIR/deploy/k8s/.rendered"
+        if [ "$del_ns" -eq 1 ]; then
+            _warn "Deleting entire Kubernetes namespace '${K8S_NS}'..."
+            kubectl delete namespace "$K8S_NS" --ignore-not-found
+        fi
+        _ok "k3s cleanup complete."
         ;;
     status|ps)
         echo "=== Blue Lodge Kubernetes Workloads (${K8S_NS}) ==="
         kubectl -n "$K8S_NS" get pods,svc,ingress -o wide
+        echo ""
+        echo "=== Swarm Daemon & Inference Runtime ==="
+        if kubectl -n "$K8S_NS" get deploy/george-web >/dev/null 2>&1; then
+            kubectl -n "$K8S_NS" exec deploy/george-web -- sh -c '
+                if [ -f /workspace/.george/swarm/daemon.pid ] && kill -0 "$(cat /workspace/.george/swarm/daemon.pid 2>/dev/null)" 2>/dev/null; then
+                    echo "[✓] swarm_daemon: RUNNING (PID $(cat /workspace/.george/swarm/daemon.pid))"
+                else
+                    echo "[ ] swarm_daemon: STOPPED"
+                fi
+                curl -s --max-time 3 http://george-inference:8080/v1/models 2>/dev/null | jq -r "\"[✓] inference model: \" + (.data[0].id // \"unknown\")" 2>/dev/null || echo "[ ] inference: unreachable"
+            ' 2>/dev/null || true
+        fi
         ;;
     *)
-        echo "Usage: $0 [up|render|build [all|web|inference]|status|restart [service]|down]"
+        echo "Usage: $0 [up [--with-tyler]|render|build [all|web|inference|tyler]|status|restart [service]|down|clean [--delete-namespace]]"
         exit 1
         ;;
 esac

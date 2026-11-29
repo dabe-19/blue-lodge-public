@@ -1,11 +1,11 @@
 #!/bin/bash
 # ── Autonomic Cron Trigger: Minswap V2 pool-state recorder ──
-# INTERVAL: 60
+# INTERVAL: 30
 # ENABLED: 1
 # SCOPE: system
 # DESC: Exact pool reserves + per-order swap flow into .george/finance/market.db (Blockfrost budget-guarded, Koios overflow).
 #
-# Read-only. Per-pool cadence (60s fast / 300s slow pools) and budget degradation are handled
+# Read-only. Per-pool cadence (25s priority NIGHT / 60s fast / 300s slow pools) and budget degradation are handled
 # inside pool_recorder.py; this wrapper just runs one pass, then the signal scan on fresh data.
 
 LODGE_DIR="${LODGE_DIR:-$HOME/blue-lodge}"

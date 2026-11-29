@@ -408,6 +408,15 @@ describe "tools_fix_ext_spacing — should NOT modify"
     assert_eq "$(tools_fix_ext_spacing ".shellcheckrc")" ".shellcheckrc"
     assert_eq "$(tools_fix_ext_spacing ".python-version")" ".python-version"
   }
+  it "does NOT truncate compound extensions starting with .c/.h/.r/.m (e.g. Dockerfile.ci-runner)" && {
+    assert_eq "$(tools_fix_ext_spacing "Dockerfile.ci-runner")" "Dockerfile.ci-runner"
+    assert_eq "$(tools_fix_ext_spacing "Dockerfile.cuda-sandbox")" "Dockerfile.cuda-sandbox"
+    assert_eq "$(tools_fix_ext_spacing "config.cjs")" "config.cjs"
+    assert_eq "$(tools_fix_ext_spacing "app.mjs")" "app.mjs"
+    assert_eq "$(tools_fix_ext_spacing "infra.hcl")" "infra.hcl"
+    assert_eq "$(tools_fix_ext_spacing "report.rmd")" "report.rmd"
+    assert_eq "$(tools_fix_ext_spacing "main.c#include <stdio.h>")" "main.c #include <stdio.h>"
+  }
 
 describe "tools_fix_ext_spacing — URL protection"
 

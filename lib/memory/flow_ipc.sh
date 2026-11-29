@@ -76,8 +76,9 @@ _flow_ipc_pidfile() {
 }
 
 _flow_ipc_new_uuid() {
-    if [ -r /proc/sys/kernel/random/uuid ]; then
-        read -r < /proc/sys/kernel/random/uuid
+    local _u=""
+    if [ -r /proc/sys/kernel/random/uuid ] && read -r _u < /proc/sys/kernel/random/uuid && [ -n "$_u" ]; then
+        printf '%s' "$_u"
     else
         printf '%08x-%04x-%04x-%04x-%012x' "$$" $RANDOM $RANDOM $RANDOM $RANDOM $RANDOM
     fi

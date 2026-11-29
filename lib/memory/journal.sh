@@ -15,7 +15,7 @@
 LODGE_DIR="${LODGE_DIR:-$HOME/blue-lodge}"
 source "$LODGE_DIR/lib/ui/ui.sh"
 
-JOURNAL_FILE="$LODGE_DIR/journal.md"
+JOURNAL_FILE="${JOURNAL_FILE:-$LODGE_DIR/journal.md}"
 
 # ── Decay Parameters ──────────────────────────────────────────
 # Entries are grouped into tiers based on age:
@@ -320,27 +320,32 @@ journal_apply_decay() {
     
     if [ "$old_count" -gt 0 ]; then
         ui_info "Compacting $old_count old journal entries into sediment..."
-        
-        # Use LLM to create a sediment summary (if available)
-        if type llm_generate &>/dev/null; then
+
+        # Source llm.sh if llm_generate is not yet loaded
+        if ! type llm_generate &>/dev/null && [ -f "$LODGE_DIR/lib/core/llm.sh" ]; then
             source "$LODGE_DIR/lib/core/llm.sh"
+        fi
+        if type llm_generate &>/dev/null; then
             local old_entries
-            old_entries=$(journal_get_old_entries "$sediment_cutoff")
-            
+            # Bound batch size (max 24 KB) so large backlogs never exceed ARG_MAX or LLM context
+            old_entries=$(journal_get_old_entries "$sediment_cutoff" | head -c "${JOURNAL_DECAY_MAX_BYTES:-24576}")
+
             if [ -n "$old_entries" ]; then
                 local new_sediment
                 local LLM_SCENARIO=journal
                 new_sediment=$(llm_generate "You are compressing old journal entries into a single paragraph of impressions — things half-remembered, feelings that remain even when details have faded. Write a brief paragraph in first person. Be poetic but brief. These are the old entries:
 
 $old_entries" "You are George reflecting on faded memories." 512 "$LLM_BUDGET_JOURNAL")
-                
-                # Update sediment section
-                journal_update_sediment "$new_sediment"
-                
-                # Remove old entries from journal
-                journal_remove_old_entries "$sediment_cutoff"
-                
-                ui_ok "Decay applied. Old memories became sediment."
+
+                if [ -n "$new_sediment" ]; then
+                    # Update sediment section safely (handles multi-line/backslashes & strips placeholder)
+                    journal_update_sediment "$new_sediment"
+
+                    # Remove old entries from journal
+                    journal_remove_old_entries "$sediment_cutoff"
+
+                    ui_ok "Decay applied. Old memories became sediment."
+                fi
             fi
         fi
     fi
@@ -412,18 +417,51 @@ journal_remove_old_entries() {
 # ── Update the Sediment section ───────────────────────────────
 journal_update_sediment() {
     local new_sediment="$1"
+    [ -n "$new_sediment" ] || return 0
+    [ -f "$JOURNAL_FILE" ] || return 1
+
+    if command -v python3 >/dev/null 2>&1; then
+        JOURNAL_NEW_SEDIMENT="$new_sediment" python3 - "$JOURNAL_FILE" <<'PY'
+import os, re, sys
+from pathlib import Path
+
+jf = Path(sys.argv[1])
+new_sed = (os.environ.get("JOURNAL_NEW_SEDIMENT") or "").strip()
+if not new_sed or not jf.is_file():
+    raise SystemExit(0)
+
+text = jf.read_text(encoding="utf-8", errors="replace")
+placeholder = "(Nothing yet. The work has just begun.)"
+m = re.search(r"(^## Sediment[^\n]*\n)(.*?)(^---\s*$)", text, flags=re.M | re.S)
+if not m:
+    raise SystemExit(0)
+
+existing = m.group(2).strip()
+if existing == placeholder or not existing:
+    merged = new_sed
+else:
+    # Strip any stuck placeholder line even if surrounded by blank lines
+    existing_clean = "\n".join(ln for ln in existing.splitlines() if ln.strip() != placeholder).strip()
+    merged = f"{existing_clean}\n\n{new_sed}" if existing_clean else new_sed
+
+updated = text[:m.start()] + m.group(1) + "\n" + merged + "\n\n" + m.group(3) + text[m.end():]
+tmp = jf.with_suffix(jf.suffix + ".tmp")
+tmp.write_text(updated, encoding="utf-8")
+os.replace(tmp, jf)
+PY
+        return $?
+    fi
+
+    # Pure-shell fallback (newline-safe via ENVIRON in awk)
     local existing_sediment
-    existing_sediment=$(awk '/^## Sediment/{found=1; next} /^---$/{if(found) exit} found{print}' "$JOURNAL_FILE" 2>/dev/null)
-    
-    # Replace sediment section
-    if [ -n "$existing_sediment" ] && [ "$existing_sediment" != "(Nothing yet. The work has just begun.)" ]; then
+    existing_sediment=$(awk '/^## Sediment/{found=1; next} /^---$/{if(found) exit} found{print}' "$JOURNAL_FILE" 2>/dev/null | sed -e '/^[[:space:]]*$/d' -e '/^(Nothing yet\. The work has just begun\.)$/d')
+    if [ -n "$existing_sediment" ]; then
         new_sediment="${existing_sediment}
 
 ${new_sediment}"
     fi
-    
-    awk -v sediment="$new_sediment" '
-    /^## Sediment/ { print; print ""; print sediment; print ""; skip=1; next }
+    JOURNAL_NEW_SEDIMENT="$new_sediment" awk '
+    /^## Sediment/ { print; print ""; print ENVIRON["JOURNAL_NEW_SEDIMENT"]; print ""; skip=1; next }
     /^---$/ { if(skip) { skip=0; print; next } }
     !skip { print }
     ' "$JOURNAL_FILE" > "${JOURNAL_FILE}.tmp" && mv "${JOURNAL_FILE}.tmp" "$JOURNAL_FILE"
@@ -543,15 +581,15 @@ journal_show() {
     case "$filter" in
         vivid)
             ui_section "Vivid Memories (recent)"
-            journal_read | sed -n '/### Recent/,/### Fading/p' | head -n -1
+            journal_read | awk '/^### Recent/{p=1} /^### (Fading|Sediment)/{if(p) exit} p'
             ;;
         fading)
             ui_section "Fading Impressions"
-            journal_read | sed -n '/### Fading/,/### Sediment/p' | head -n -1
+            journal_read | awk '/^### Fading/{p=1} /^### (Recent|Sediment)/{if(p) exit} p'
             ;;
         sediment)
             ui_section "Sediment (deep memory)"
-            journal_read | sed -n '/### Sediment/,$ p'
+            journal_read | awk '/^### Sediment/{p=1} /^### (Fading|Recent)/{if(p) exit} p'
             ;;
         all|*)
             ui_section "Journal"

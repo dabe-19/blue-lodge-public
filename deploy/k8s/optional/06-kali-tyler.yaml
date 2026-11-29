@@ -1,0 +1,41 @@
+# Optional Sidecar: The Tyler (Kali Linux Network Defense & Active Immune System)
+# Enable on k3s via: ./scripts/infra/k8s_deploy.sh build tyler && ./scripts/infra/k8s_deploy.sh up --with-tyler
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: george-kali-tyler
+  namespace: blue-lodge
+  labels:
+    app: george-kali-tyler
+    blue-lodge/optional-sidecar: "true"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: george-kali-tyler
+  template:
+    metadata:
+      labels:
+        app: george-kali-tyler
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+        - name: kali-tyler
+          image: george-kali-tyler:latest
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            capabilities:
+              add:
+                - NET_RAW
+                - NET_ADMIN
+          volumeMounts:
+            - name: tyler-work
+              mountPath: /tyler
+      volumes:
+        - name: tyler-work
+          hostPath:
+            path: /home/user/projects/blue-lodge/.george/tyler
+            type: DirectoryOrCreate

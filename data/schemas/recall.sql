@@ -262,7 +262,7 @@ CREATE TRIGGER IF NOT EXISTS scenes_ad AFTER DELETE ON scenes BEGIN
     VALUES ('delete', old.scene_id, old.content, old.tier);
 END;
 
-CREATE TRIGGER IF NOT EXISTS scenes_au AFTER UPDATE ON scenes BEGIN
+CREATE TRIGGER IF NOT EXISTS scenes_au AFTER UPDATE OF content, tier ON scenes BEGIN
     INSERT INTO scenes_fts(scenes_fts, rowid, content, tier)
     VALUES ('delete', old.scene_id, old.content, old.tier);
     INSERT INTO scenes_fts(rowid, content, tier)

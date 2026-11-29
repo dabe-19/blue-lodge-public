@@ -27,7 +27,9 @@ import platform
 import re
 import shutil
 import socket
+import ssl
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -91,13 +93,44 @@ def _rewrite_k8s_local_url(url):
     return url
 
 
-def http_get(url, timeout):
+def _build_ssl_ctx(tls_cfg):
+    if not isinstance(tls_cfg, dict):
+        return None
+    ca = str(tls_cfg.get("ca_file") or "").strip()
+    cert = str(tls_cfg.get("cert_file") or "").strip()
+    key = str(tls_cfg.get("key_file") or "").strip()
+    verify = tls_cfg.get("verify", True) is not False
+    if not (ca or cert or not verify):
+        return None
+    ctx = ssl.create_default_context(cafile=ca if (ca and os.path.isfile(ca)) else None)
+    if not verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    if cert and os.path.isfile(cert):
+        ctx.load_cert_chain(certfile=cert, keyfile=key if (key and os.path.isfile(key)) else None)
+    return ctx
+
+
+def _resolve_secret(george_dir, secret_ref):
+    if not secret_ref or not re.match(r"^[A-Z0-9_]+$", str(secret_ref)):
+        return ""
+    env_v = os.environ.get(str(secret_ref), "").strip()
+    if env_v:
+        return env_v
+    keys = read_conf(os.path.join(george_dir, "keys.conf"))
+    return keys.get(str(secret_ref), "")
+
+
+def http_get(url, timeout, headers=None, ssl_ctx=None):
     """Return (status_code|None, parsed_json|None, latency_ms)."""
     url = _rewrite_k8s_local_url(url)
     t0 = time.monotonic()
-    req = urllib.request.Request(url, headers={"User-Agent": "george-rack-probe/1"})
+    hdrs = {"User-Agent": "george-rack-probe/2"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, headers=hdrs)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx if url.startswith("https://") else None) as resp:
             body = resp.read(512 * 1024)
             ms = int((time.monotonic() - t0) * 1000)
             try:
@@ -146,20 +179,21 @@ def classify_path(url, remote):
     return "remote", host
 
 
-def probe_node(url, timeout):
+def probe_node(url, timeout, headers=None, ssl_ctx=None):
     """Probe one endpoint. Provider-agnostic: llama.cpp, Ollama, OpenAI-compatible."""
     base = url.rstrip("/")
     res = {"online": False, "provider": None, "latency_ms": None, "live_model": None,
-           "live_ctx": None, "slots_total": None, "slots_busy": None, "health": None}
+           "live_ctx": None, "slots_total": None, "slots_busy": None, "health": None,
+           "lora_adapters": []}
 
-    code, body, ms = http_get(base + "/health", timeout)
+    code, body, ms = http_get(base + "/health", timeout, headers=headers, ssl_ctx=ssl_ctx)
     if code is not None:
         res["latency_ms"] = ms
         res["health"] = (body or {}).get("status") if isinstance(body, dict) else ("ok" if code == 200 else str(code))
     if code == 200:
         res["online"] = True
 
-    code, props, ms = http_get(base + "/props", timeout)
+    code, props, ms = http_get(base + "/props", timeout, headers=headers, ssl_ctx=ssl_ctx)
     if code == 200 and isinstance(props, dict):
         res["online"] = True
         res["provider"] = "llama.cpp"
@@ -171,13 +205,19 @@ def probe_node(url, timeout):
         mp = props.get("model_path")
         if isinstance(mp, str) and mp:
             res["live_model"] = os.path.basename(mp).removesuffix(".gguf")
-        code, slots, _ = http_get(base + "/slots", timeout)
+        code, slots, _ = http_get(base + "/slots", timeout, headers=headers, ssl_ctx=ssl_ctx)
         if code == 200 and isinstance(slots, list):
             res["slots_total"] = len(slots)
             res["slots_busy"] = sum(1 for s in slots if isinstance(s, dict) and (s.get("is_processing") or s.get("state") == 1))
+        code, loras, _ = http_get(base + "/lora-adapters", timeout, headers=headers, ssl_ctx=ssl_ctx)
+        if code == 200 and isinstance(loras, list):
+            res["lora_adapters"] = [
+                {"id": l.get("id"), "path": os.path.basename(str(l.get("path") or "")), "scale": l.get("scale", 0.0)}
+                for l in loras[:16] if isinstance(l, dict)
+            ]
 
     if res["provider"] is None:
-        code, tags, ms = http_get(base + "/api/tags", timeout)
+        code, tags, ms = http_get(base + "/api/tags", timeout, headers=headers, ssl_ctx=ssl_ctx)
         if code == 200 and isinstance(tags, dict) and "models" in tags:
             res["online"] = True
             res["provider"] = "ollama"
@@ -185,9 +225,12 @@ def probe_node(url, timeout):
             names = [m.get("name") for m in tags.get("models", []) if isinstance(m, dict) and m.get("name")]
             res["models_available"] = names[:20]
 
-    if res["online"] and res["live_model"] is None:
-        code, models, _ = http_get(base + "/v1/models", timeout)
+    models_url = (base + "/models") if base.endswith(("/v1", "/openai")) else (base + "/v1/models")
+    if (not res["online"] and res["provider"] is None) or (res["online"] and res["live_model"] is None):
+        code, models, ms = http_get(models_url, timeout, headers=headers, ssl_ctx=ssl_ctx)
         if code == 200 and isinstance(models, dict):
+            res["online"] = True
+            res["latency_ms"] = res["latency_ms"] or ms
             data = models.get("data") or []
             if data and isinstance(data[0], dict) and data[0].get("id"):
                 res["live_model"] = os.path.basename(str(data[0]["id"])).removesuffix(".gguf")
@@ -361,35 +404,80 @@ def active_base_model(models_dir=None):
     return os.path.basename(target).removesuffix(".gguf") or None
 
 
-def build_nodes(endpoints, remote, timeout, models_dir=None):
+def build_nodes(endpoints, remote, timeout, models_dir=None, george_dir=None, endpoints_v2=None):
     specs = []
-    for t in TIERS:
-        url = endpoints.get(f"TIER{t}_URL", "").strip()
-        if not url:
-            continue
-        if not re.match(r"^https?://", url, re.I):
-            specs.append({"tier": t, "url": redact_url(url) or "(invalid)", "invalid": True})
-            continue
-        ctx = endpoints.get(f"TIER{t}_CONTEXT", "")
-        specs.append({
-            "tier": t,
-            "url": redact_url(url),
-            "_raw_url": url,
-            "name": endpoints.get(f"TIER{t}_NAME", "") or f"tier{t}",
-            "configured_model": endpoints.get(f"TIER{t}_MODEL", ""),
-            "configured_ctx": int(ctx) if ctx.isdigit() else None,
-            "hardware": endpoints.get(f"TIER{t}_HARDWARE", ""),
-            "enabled": endpoints.get(f"TIER{t}_ENABLED", "1").lower() in ("1", "true", "yes", "on"),
-            "roles": [r.strip() for r in endpoints.get(f"TIER{t}_ROLES", "").split(",") if r.strip()],
-        })
+    raw_v2 = endpoints_v2.get("endpoints") if isinstance(endpoints_v2, dict) else None
+    ep_list = list(raw_v2.values()) if isinstance(raw_v2, dict) else (raw_v2 if isinstance(raw_v2, list) else [])
+    if ep_list:
+        for ep in ep_list:
+            if not isinstance(ep, dict):
+                continue
+            url = str(ep.get("url") or "").strip()
+            if not url:
+                continue
+            tier = ep.get("tier_hint") if isinstance(ep.get("tier_hint"), int) else (ep.get("tier") if isinstance(ep.get("tier"), int) else 1)
+            if not re.match(r"^https?://", url, re.I):
+                specs.append({"id": ep.get("id"), "tier": tier, "url": redact_url(url) or "(invalid)", "invalid": True})
+                continue
+            ctx_val = ep.get("context_window") or ep.get("ctx")
+            specs.append({
+                "id": ep.get("id") or f"tier{tier}",
+                "kind": ep.get("kind") or "local_managed",
+                "tier": tier,
+                "url": redact_url(url),
+                "_raw_url": url,
+                "_auth": ep.get("auth") or {},
+                "_tls": ep.get("tls") or {},
+                "name": ep.get("label") or ep.get("id") or f"tier{tier}",
+                "configured_model": ep.get("model") or "",
+                "configured_ctx": ctx_val if isinstance(ctx_val, int) else None,
+                "hardware": ep.get("hardware") or "",
+                "enabled": bool(ep.get("enabled", True)) and not bool(ep.get("standby", False)),
+                "share_with_swarm": bool(ep.get("share_with_swarm", False)),
+                "lodge_web_url": redact_url(str(ep.get("lodge_web_url") or "")) if ep.get("lodge_web_url") else "",
+                "concurrency": ep.get("concurrency") or {},
+                "benchmark": ep.get("benchmark"),
+                "roles": [str(r) for r in (ep.get("roles") or []) if r],
+            })
+    else:
+        for t in TIERS:
+            url = endpoints.get(f"TIER{t}_URL", "").strip()
+            if not url:
+                continue
+            if not re.match(r"^https?://", url, re.I):
+                specs.append({"tier": t, "url": redact_url(url) or "(invalid)", "invalid": True})
+                continue
+            ctx = endpoints.get(f"TIER{t}_CONTEXT", "")
+            specs.append({
+                "id": endpoints.get(f"TIER{t}_NAME", "") or f"tier{t}",
+                "kind": "local_managed" if t in (0, 1) else "standalone_shared",
+                "tier": t,
+                "url": redact_url(url),
+                "_raw_url": url,
+                "_auth": {},
+                "_tls": {},
+                "name": endpoints.get(f"TIER{t}_NAME", "") or f"tier{t}",
+                "configured_model": endpoints.get(f"TIER{t}_MODEL", ""),
+                "configured_ctx": int(ctx) if ctx.isdigit() else None,
+                "hardware": endpoints.get(f"TIER{t}_HARDWARE", ""),
+                "enabled": endpoints.get(f"TIER{t}_ENABLED", "1").lower() in ("1", "true", "yes", "on"),
+                "roles": [r.strip() for r in endpoints.get(f"TIER{t}_ROLES", "").split(",") if r.strip()],
+            })
 
     def run(spec):
         if spec.get("invalid"):
             return spec
         path, via = classify_path(spec["_raw_url"], remote)
         spec["path"], spec["via"] = path, via
+        hdrs = {}
+        auth = spec.pop("_auth", {}) or {}
+        if george_dir and auth.get("secret_ref") and auth.get("type") != "none":
+            tok = _resolve_secret(george_dir, auth.get("secret_ref"))
+            if tok:
+                hdrs[auth.get("header") or "Authorization"] = f"{auth.get('prefix', 'Bearer ')}{tok}"
+        ssl_ctx = _build_ssl_ctx(spec.pop("_tls", {}) or {})
         if spec["enabled"]:
-            spec.update(probe_node(spec["_raw_url"], timeout))
+            spec.update(probe_node(spec["_raw_url"], timeout, headers=hdrs, ssl_ctx=ssl_ctx))
             # The hub serves the active profile as "base.gguf"; name the real file.
             if spec.get("live_model") == "base" and path == "local":
                 spec["live_model"] = active_base_model(models_dir) or "base"
@@ -498,12 +586,22 @@ def main():
     lodge_p = os.path.join(gd, "configs", "lodge.conf")
     if not os.path.exists(lodge_p):
         lodge_p = os.path.join(gd, "lodge.conf")
-    models_dir = read_conf(lodge_p).get("MODELS_DIR") or None
+    lodge_conf = read_conf(lodge_p)
+    models_dir = lodge_conf.get("MODELS_DIR") or None
     timeout = min(max(args.timeout, 0.2), 5.0)
+
+    endpoints_v2 = None
+    ep_v2_path = os.path.join(gd, "endpoints.json")
+    if os.path.isfile(ep_v2_path):
+        try:
+            with open(ep_v2_path, "r", encoding="utf-8") as f:
+                endpoints_v2 = json.load(f)
+        except (OSError, ValueError):
+            endpoints_v2 = None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
         f_ctrl = ex.submit(control_node, gd)
-        f_nodes = ex.submit(build_nodes, endpoints, remote, timeout, models_dir)
+        f_nodes = ex.submit(build_nodes, endpoints, remote, timeout, models_dir, gd, endpoints_v2)
         control, nodes = f_ctrl.result(), f_nodes.result()
 
     roles = role_coverage(nodes)
@@ -553,13 +651,45 @@ def main():
                     n["fifo_window"] = fifo_channels[fc].get("window_size")
                     n["fifo_backpressure"] = fifo_channels[fc].get("backpressure")
 
+    # Enrich with Sovereign Swarm v2 state, bounded-peer FIFO leases, and 4-class node_profile
+    node_profile = {
+        "node_id": lodge_conf.get("LODGE_NODE_NAME") or socket.gethostname().split(".")[0],
+        "compute_class": lodge_conf.get("LODGE_COMPUTE_CLASS") or "full_compute",
+        "node_mode": lodge_conf.get("LODGE_NODE_MODE") or "independent",
+    }
+    if isinstance(endpoints_v2, dict) and isinstance(endpoints_v2.get("node_profile"), dict):
+        node_profile.update(endpoints_v2["node_profile"])
+
+    swarm_v2 = None
+    try:
+        lodge_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        sys.path.insert(0, os.path.join(lodge_root, "lib", "agents"))
+        os.environ["GEORGE_DIR"] = gd
+        import swarm_protocol  # type: ignore
+        swarm_v2 = swarm_protocol.full_status()
+    except Exception:
+        swarm_v2 = None
+
+    leases_v2 = None
+    try:
+        lodge_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        sys.path.insert(0, os.path.join(lodge_root, "lib", "ipc"))
+        os.environ["GEORGE_DIR"] = gd
+        import lease_manager  # type: ignore
+        leases_v2 = lease_manager.get_all_statuses()
+    except Exception:
+        leases_v2 = None
+
     print(json.dumps({
         "generated_at": int(time.time()),
+        "node_profile": node_profile,
         "control": control,
         "nodes": nodes,
         "roles": roles,
         "tunnel": tunnel,
         "swarm_nodes": swarm_nodes,
+        "swarm": swarm_v2,
+        "leases": leases_v2,
         "findings": findings(control, nodes, roles, remote),
     }))
 

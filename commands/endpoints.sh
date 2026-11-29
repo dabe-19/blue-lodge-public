@@ -106,12 +106,43 @@ cmd_endpoints() {
         json)
             endpoints_status_json
             ;;
+        registry|show)
+            endpoints_registry_json
+            ;;
+        bench|benchmark)
+            local _target _vis
+            _target=$(echo "$rest" | awk '{print $1}')
+            _vis=$(echo "$rest" | awk '{print $2}')
+            endpoints_bench "$_target" "$_vis"
+            ;;
+        pin)
+            local _ep_id
+            _ep_id=$(echo "$rest" | awk '{print $1}')
+            endpoints_pin "$_ep_id"
+            ;;
+        experiment|exp)
+            local _eact _ename
+            _eact=$(echo "$rest" | awk '{print $1}')
+            _ename=$(echo "$rest" | awk '{print $2}')
+            endpoints_experiment "$_eact" "$_ename"
+            ;;
+        rollback)
+            endpoints_experiment rollback
+            ;;
+        leases)
+            ipc_endpoint_status "$(echo "$rest" | awk '{print $1}')"
+            ;;
         help|*)
             ui_section "Endpoints & Objective Routing Commands"
             echo "  /endpoints [status]                   Show 4-tier hardware ladder, FIFO slots, & objectives"
+            echo "  /endpoints registry                   Show full endpoints.json v2 registry"
             echo "  /endpoints objectives                 Show Objective-to-Endpoint routing table"
             echo "  /endpoints assign <objective> <spec>  Assign tier/node cascade to an objective (e.g. 2:idle,1)"
             echo "  /endpoints resolve <objective>        Resolve the active endpoint for an objective right now"
+            echo "  /endpoints bench [ep_id]              Run live streaming micro-benchmark on endpoint(s)"
+            echo "  /endpoints pin [ep_id|clear]          Pin active session to a specific endpoint"
+            echo "  /endpoints exp <save|activate|rollback> [name]  Manage experiment profiles"
+            echo "  /endpoints leases [ep_id]             Show live bounded-peer priority FIFO leases"
             echo "  /endpoints set <tier> KEY=VAL ...     Update a tier's NAME, URL, MODEL, CONTEXT, or ENABLED"
             echo "  /endpoints json                       Output tier & FIFO slot status as JSON"
             echo ""

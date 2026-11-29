@@ -23,6 +23,17 @@ source "$LODGE_DIR/lib/core/llm.sh"
 
 LOG="${CRON_JOB_LOG:-/dev/null}"
 
+# ── Safety snapshot: rolling 14-day gzip backup of journal.md before decay ─
+if [ -f "$JOURNAL_FILE" ] && [ -s "$JOURNAL_FILE" ]; then
+    _JBK_DIR="${GEORGE_DIR:-$LODGE_DIR/.george}/backups/journal_rolling"
+    mkdir -p "$_JBK_DIR" 2>/dev/null || true
+    _JBK_FILE="$_JBK_DIR/journal_$(date +%Y%m%d).md.gz"
+    if [ ! -f "$_JBK_FILE" ]; then
+        gzip -c "$JOURNAL_FILE" > "$_JBK_FILE" 2>/dev/null || true
+        find "$_JBK_DIR" -maxdepth 1 -name 'journal_*.md.gz' -mtime +14 -delete 2>/dev/null || true
+    fi
+fi
+
 # ── Layer 0: journal.md — passive, age-gated compaction ──────────────────
 # journal_apply_decay counts qualifying entries first and does nothing when
 # old_count=0, so the LLM is only invoked when real sedimentation is due.

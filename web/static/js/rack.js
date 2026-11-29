@@ -164,6 +164,12 @@
       card.appendChild(meter('SLOTS', n.slots_busy || 0, n.slots_total, `${n.slots_busy || 0} / ${n.slots_total} busy`));
     }
 
+    if (n.lora_adapters && n.lora_adapters.length) {
+      const loras = el('div', 'rk-chips');
+      n.lora_adapters.forEach((la) => loras.appendChild(chip(`LoRA: ${la.path || la.id} (${la.scale ?? 1})`, 'ok')));
+      card.appendChild(loras);
+    }
+
     if (n.roles && n.roles.length) {
       const roles = el('div', 'rk-chips');
       n.roles.forEach((r) => roles.appendChild(chip(r, n.online ? 'role-on' : 'role-off')));

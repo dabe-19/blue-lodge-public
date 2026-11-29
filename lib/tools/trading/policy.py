@@ -39,7 +39,7 @@ DEFAULT_POLICY: Dict[str, Any] = {
     "plans": {"ttl_s": 1800, "max_move_sigma": 0.5},
     "strategies": {
         "S1_inventory_exit": {"state": "simulated", "exit_start_markup": 0.01, "exit_floor_markup": 0.003, "min_net_profit_ada": 1.0, "step_days": 7},
-        "S2_shock_fade": {"state": "simulated", "k_sigma": 2.0, "min_swap_reserve_pct": 0.1, "entry_offset_sigma": 0.25},
+        "S2_shock_fade": {"state": "simulated", "k_sigma": 2.0, "min_swap_reserve_pct": 0.1, "entry_offset_sigma": 0.25, "market_slippage_bps": 50, "max_slippage_discount_frac": 0.35, "sim_entry_latency_s": 20},
         "S3_stable_deviation": {"state": "simulated", "assets": ["USDM", "USDCX", "DJED"], "k_sigma": 1.5},
         "manual": {"state": "live"},
         "momentum_stop_buy": {"state": "disabled"},

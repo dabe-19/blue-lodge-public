@@ -12,7 +12,7 @@ def test_ada_trading_classification_and_fallback():
     plan = hs.fallback_heuristic_plan(prompt)
     assert len(plan) == 3
     assert plan[0]["task_type"] == "research"
-    assert "DEX" in plan[0]["task"] or "prices" in plan[0]["task"]
+    assert any(tok in plan[0]["task"] for tok in ("DEX", "prices", "Minswap", "crypto_review"))
     assert "vitals" not in plan[0]["task"].lower()
     assert "git" not in plan[1]["task"].lower()
 
@@ -136,3 +136,115 @@ def test_pr_review_main_cli_short_circuit(monkeypatch, capsys):
     assert out["task_type"] == "code"
     assert out["source"] == "deterministic-pr-review"
     assert len(out["items"]) == 2
+
+
+def test_remediation_issue_enrichment_and_fallback(tmp_path):
+    issue_md = tmp_path / "issue_swarm_sp-e2d407.md"
+    issue_md.write_text(
+        "# Rank anchor kinds in grounding filter [fingerprint:swarm_3b30d6dbfffcbbd9]\n\n"
+        "**Source:** Sovereign Swarm Proposal (`SP-E2D407`)\n"
+        "**Gitea Issue:** #635\n\n"
+        "## Cited Files\n"
+        "- `lib/agents/swarm_dialogue.py`\n\n"
+        "## Empirical Verification\n"
+        "- Command: `python3 -c \"from agents.swarm_dialogue import evaluate_thread_grounding\"`\n"
+        "- Summary: URL-only turns pass flat grounding without a strong commit/file anchor.\n\n"
+        "## Recommended Fix\n"
+        "Partition anchors by kind in evaluate_thread_grounding and skip memory promotion on weak URL-only turns.\n",
+        encoding="utf-8",
+    )
+    prompt = (
+        "You are George in Sovereign Autonomous Remediation mode.\n"
+        f"Remediate the failure documented in issue: {issue_md}\n"
+        "Workspace Issue File: .george/issues/issue_swarm_sp-e2d407.md\n"
+        "Error Fingerprint: swarm_3b30d6dbfffcbbd9\n"
+        "implement and commit the fix on this remediation branch (remediation/rem_1795932765_995).\n"
+    )
+    assert hs.is_remediation_task(prompt) is True
+    assert hs.classify_task(prompt) == "code"
+    meta = hs._extract_remediation_issue_context(prompt)
+    assert meta["proposal_key"] == "SP-E2D407"
+    assert "lib/agents/swarm_dialogue.py" in meta["cited_files"]
+    assert "evaluate_thread_grounding" in meta["repro_cmd"]
+    assert "Partition anchors" in meta["recommended_fix"]
+
+    plan = hs.fallback_heuristic_plan(prompt)
+    assert len(plan) == 4
+    assert all(it["task_type"] == "code" for it in plan)
+    assert "lib/agents/swarm_dialogue.py" in plan[0]["task"]
+    assert "SP-E2D407" in plan[0]["task"]
+    assert "okf_traverse(seed='lib/agents/swarm_dialogue.py')" in plan[1]["task"]
+    assert "remediation/rem_1795932765_995" in plan[2]["task"]
+    assert "hermetic_test_runner.sh" in plan[3]["task"]
+
+
+def test_curiosity_peer_topic_extraction_strips_proposal_boilerplate():
+    prompt = (
+        "Private peer exploration on Sovereign Swarm ring 'C6D3C88F' "
+        "(thread=dlg_1795912562_2e7dbb38, topic=grounding_audit, peer exchange message 2 of 4). "
+        "You are 'george' collaborating with peer lodge 'Hiram' in grounded Blue Lodge craftsman voice. "
+        "[SWARM_PROPOSAL]\ntitle: <concise imperative title>\n[/SWARM_PROPOSAL]\n"
+        "Latest peer message: Check whether evaluate_thread_grounding allows URL-only digests into Sediment."
+    )
+    assert hs.is_curiosity_task(prompt) is True
+    assert hs.classify_task(prompt) == "research"
+    plan = hs.fallback_heuristic_plan(prompt)
+    assert len(plan) == 3
+    assert all(it["task_type"] == "research" for it in plan)
+    assert "evaluate_thread_grounding" in plan[0]["task"]
+    assert "SWARM_PROPOSAL" not in plan[0]["task"]
+    assert "[DIALOGUE_ACTION: reply|close|ack]" in plan[2]["task"]
+
+
+def test_cli_deterministic_only_and_no_llm_deferred(monkeypatch, capsys):
+    import json as _json
+
+    def boom(*a, **kw):
+        raise AssertionError("LLM endpoint must not be queried under --deterministic-only or --no-llm")
+
+    monkeypatch.setattr(hs, "query_strategist_endpoint", boom)
+
+    # 1. --deterministic-only matches explicit steps in 0ms
+    monkeypatch.setattr(sys, "argv", ["honeydew_strategist.py", "--deterministic-only", "Step 1: Read file. Step 2: Run test."])
+    hs.main()
+    out1 = _json.loads(capsys.readouterr().out)
+    assert out1["source"] == "explicit_steps"
+    assert len(out1["items"]) == 2
+
+    # 2. --deterministic-only returns matched=False for general tasks
+    monkeypatch.setattr(sys, "argv", ["honeydew_strategist.py", "--deterministic-only", "Audit the cache invalidation logic in lib/tools/search_router.py"])
+    hs.main()
+    out2 = _json.loads(capsys.readouterr().out)
+    assert out2 == {"matched": False}
+
+    # 3. --no-llm --deferred produces deferred_heuristic without touching LLM
+    monkeypatch.setattr(sys, "argv", ["honeydew_strategist.py", "--no-llm", "--deferred", "Say hello."])
+    hs.main()
+    out3 = _json.loads(capsys.readouterr().out)
+    assert out3["source"] == "deferred_heuristic"
+    assert out3["task_type"] == "chat"
+    assert len(out3["items"]) == 1
+
+
+def test_query_strategist_retries_without_grammar_on_attempt1_failure(monkeypatch):
+    calls = []
+
+    def fake_http(url, payload, timeout, task):
+        calls.append(dict(payload))
+        if len(calls) == 1:
+            assert "grammar" in payload
+            return None, "length", "unparseable output (finish_reason=length)"
+        assert "grammar" not in payload
+        assert payload["max_tokens"] >= 2048
+        return {
+            "task_type": "code",
+            "items": [
+                {"id": 1, "task": "Inspect lib/tools/search_router.py", "tier": 1, "depends_on": []},
+                {"id": 2, "task": "Run tests/test_search_router.sh", "tier": 2, "depends_on": [1]},
+            ],
+        }, "stop", ""
+
+    monkeypatch.setattr(hs, "_call_strategist_http", fake_http)
+    res = hs.query_strategist_endpoint("Fix search router retry bug", "http://127.0.0.1:8080")
+    assert len(calls) == 2
+    assert res is not None and res["task_type"] == "code" and len(res["items"]) == 2

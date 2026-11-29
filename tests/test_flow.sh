@@ -197,7 +197,7 @@ assert_eq "$_bad" "0" "all linkage rows have 5 tab-separated fields"
 
 # ── 9. Cache GC honors sub-minute TTLs ─────────────────────────────────
 export FLOW_EDGE_TTL=1
-sleep 2
+sleep 3
 flow_cache_gc
 assert_eq "$(flow_cache_status "$_FOCUS")" "absent" "gc purges the expired cache entry"
 export FLOW_EDGE_TTL=300

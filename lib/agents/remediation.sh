@@ -58,6 +58,18 @@ remediation_init() {
 
 # Sweeps and culls orphaned ephemeral git worktrees in .sandboxes/
 remediation_sweep_sandboxes() {
+    # Never sweep live repo .sandboxes/ during test runs or when REMEDIATION_DIR is pointed at an external/temp GEORGE_DIR
+    if [ "${_LODGE_TESTING:-0}" = "1" ] || [ "${LODGE_TEST_MODE:-0}" = "1" ]; then
+        return 0
+    fi
+    local lodge_real remed_real
+    lodge_real=$(cd "${LODGE_DIR:-.}" 2>/dev/null && pwd -P) || return 0
+    remed_real=$(cd "${REMEDIATION_DIR:-.}" 2>/dev/null && pwd -P) || return 0
+    case "$remed_real" in
+        "$lodge_real"/*) ;;
+        *) return 0 ;;
+    esac
+
     local sandboxes_dir="${LODGE_DIR}/.sandboxes"
     [ ! -d "$sandboxes_dir" ] && return 0
     local active_pid=""
@@ -485,6 +497,14 @@ remediation_queue_add() {
     t_remote=$(echo "$target_json" | jq -r '.git_remote // "gitea"' 2>/dev/null)
     t_base=$(echo "$target_json" | jq -r '.base_branch // "develop"' 2>/dev/null)
 
+    local w_backend="${REMEDIATION_WORKER_BACKEND:-lodge}"
+    case "$w_backend" in
+        lodge|agy|auto) ;;
+        *) w_backend="lodge" ;;
+    esac
+    local w_agy_model="${REMEDIATION_AGY_MODEL:-}"
+    local prop_key="${REMEDIATION_PROPOSAL_KEY:-}"
+
     jq -n \
         --arg tid "$task_id" \
         --arg title "$title" \
@@ -500,6 +520,9 @@ remediation_queue_add() {
         --arg tgrepo "$t_grepo" \
         --arg tremote "$t_remote" \
         --arg tbase "$t_base" \
+        --arg wback "$w_backend" \
+        --arg wmodel "$w_agy_model" \
+        --arg pkey "$prop_key" \
         --argjson ts "$now" \
         '{
             task_id: $tid,
@@ -516,6 +539,9 @@ remediation_queue_add() {
             gitea_repo: $tgrepo,
             git_remote: $tremote,
             base_branch: $tbase,
+            worker_backend: $wback,
+            agy_model: $wmodel,
+            proposal_key: $pkey,
             status: "QUEUED",
             created_ts: $ts
         }' > "$queue_file"
@@ -1060,12 +1086,20 @@ remediation_run() {
         export GITEA_USER_OVERRIDE="$target_gitea_user"
         export GITEA_REPO_OVERRIDE="$target_gitea_repo"
 
+        local worker_backend worker_agy_model proposal_key
+        worker_backend=$(jq -r '.worker_backend // "lodge"' "$progress_file" 2>/dev/null || echo "lodge")
+        worker_agy_model=$(jq -r '.agy_model // ""' "$progress_file" 2>/dev/null || echo "")
+        proposal_key=$(jq -r '.proposal_key // ""' "$progress_file" 2>/dev/null || echo "")
+
         # Set up isolated worktree sandbox:
         #   - heartwood: branches off gitea/develop so ecotype/* commits never hitchhike
         #   - ecotype:   branches off ecotype/<node> (preferring local node branch so local adaptations are visible)
         #   - module:    branches off the module's own base branch (or detached HEAD pinned by /app install)
         local sandbox_dir="${orig_lodge_dir}/.sandboxes/remediation_${task_id}"
         local branch_name="remediation/${task_id}"
+        if [ "$worker_backend" = "agy" ]; then
+            branch_name="remediation/agy_${task_id}"
+        fi
         mkdir -p "$(dirname "$sandbox_dir")" 2>/dev/null || true
 
         local worktree_start_ref="HEAD"
@@ -1085,13 +1119,32 @@ remediation_run() {
             fi
         else
             git -C "$target_repo_dir" fetch "$target_git_remote" "$target_base_branch" >/dev/null 2>&1 || true
-            if git -C "$target_repo_dir" rev-parse --verify "$target_base_branch" >/dev/null 2>&1; then
-                worktree_start_ref="$target_base_branch"
-            elif git -C "$target_repo_dir" rev-parse --verify "${target_git_remote}/${target_base_branch}" >/dev/null 2>&1; then
-                worktree_start_ref="${target_git_remote}/${target_base_branch}"
-            else
-                worktree_start_ref="HEAD"
+            # Also refresh origin/<base_branch> if present so ecotype nodes synced from GitHub
+            # never branch remediation worktrees off a stale local/gitea develop pointer.
+            if [ "$target_git_remote" != "origin" ] && git -C "$target_repo_dir" remote get-url origin >/dev/null 2>&1; then
+                GIT_TERMINAL_PROMPT=0 git -C "$target_repo_dir" fetch origin "$target_base_branch" >/dev/null 2>&1 || true
             fi
+            # Pick the freshest fast-forwardable ref among origin/<base>, <remote>/<base>, local <base>, and HEAD
+            local _cand_ref _best_ref=""
+            for _cand_ref in "origin/${target_base_branch}" "${target_git_remote}/${target_base_branch}" "$target_base_branch" "HEAD"; do
+                git -C "$target_repo_dir" rev-parse --verify "$_cand_ref" >/dev/null 2>&1 || continue
+                if [ -z "$_best_ref" ]; then
+                    _best_ref="$_cand_ref"
+                elif git -C "$target_repo_dir" merge-base --is-ancestor "$_best_ref" "$_cand_ref" >/dev/null 2>&1; then
+                    _best_ref="$_cand_ref"
+                fi
+            done
+            if [ -n "$_best_ref" ] && [ "$_best_ref" != "$target_base_branch" ]; then
+                # Fast-forward local base branch if it's strictly behind _best_ref (never clobbers diverged WIP)
+                if ! git -C "$target_repo_dir" rev-parse --verify "$target_base_branch" >/dev/null 2>&1 || \
+                   git -C "$target_repo_dir" merge-base --is-ancestor "$target_base_branch" "$_best_ref" >/dev/null 2>&1; then
+                    git -C "$target_repo_dir" fetch . "${_best_ref}:refs/heads/${target_base_branch}" >/dev/null 2>&1 || true
+                    if [ "$target_git_remote" = "gitea" ]; then
+                        SKIP_PREPUSH_TESTS=1 LODGE_MIRRORING_PUSH=1 git -C "$target_repo_dir" push --no-verify gitea "refs/heads/${target_base_branch}:refs/heads/${target_base_branch}" >/dev/null 2>&1 || true
+                    fi
+                fi
+            fi
+            worktree_start_ref="${_best_ref:-HEAD}"
         fi
 
         git -C "$target_repo_dir" branch -D "$branch_name" 2>/dev/null || true
@@ -1159,13 +1212,19 @@ META_EOF
         [ -n "$inc_dir" ] && [ -d "$inc_dir" ] && cp -rf "$inc_dir" "$sandbox_dir/.george/telemetry/incidents/" 2>/dev/null || true
         # .george/ is gitignored, so evidence the issue cites (sentinel escalations,
         # archived issues, telemetry) is absent from the worktree. Copy cited live
-        # files in (regular files only, no '..', <=1 MiB each, max 15).
+        # files in (regular files only, no '..', <=1 MiB each, max 15) — STRICTLY
+        # excluding wallets, keystores, SSH keys, and secrets so remediation runs
+        # can never inspect, move, or mutate live capital/credential artifacts.
         if [ -n "$issue_file" ] && [ -f "$issue_file" ]; then
             local _rel _n_ev=0
             while IFS= read -r _rel; do
                 [ "$_n_ev" -ge 15 ] && break
                 case "$_rel" in .george/*) ;; *) continue ;; esac
                 case "/$_rel/" in */../*) continue ;; esac
+                case "${_rel,,}" in
+                    .george/wallets/*|.george/keystore/*|.george/ssh/*|.george/keys.conf|.george/gitea.conf|.george/swarm/deploy_key*|.george/swarm/ca*|.george/swarm/tls/*|*.skey|*.vkey|*.key|*.pem|*secret*|*mnemonic*|*keystore*)
+                        continue ;;
+                esac
                 [ -f "$orig_lodge_dir/$_rel" ] && [ ! -L "$orig_lodge_dir/$_rel" ] || continue
                 [ -e "$sandbox_dir/$_rel" ] && continue
                 [ "$(stat -c %s "$orig_lodge_dir/$_rel" 2>/dev/null || echo 0)" -le 1048576 ] || continue
@@ -1353,12 +1412,23 @@ META_EOF
         fi
 
         local rem_success=1
+        local _issue_brief=""
+        if [ -f "$sandbox_dir/$rel_issue" ]; then
+            _issue_brief=$(head -c 2500 "$sandbox_dir/$rel_issue" 2>/dev/null || true)
+        fi
+        local _issue_brief_block=""
+        if [ -n "$_issue_brief" ]; then
+            _issue_brief_block="
+ISSUE BRIEF (from ${rel_issue}):
+${_issue_brief}
+"
+        fi
         local rem_prompt="You are George in Sovereign Autonomous Remediation mode.
 Remediate the failure documented in issue: $sandbox_dir/$rel_issue
 Workspace Issue File: $rel_issue
 Incident dossier: $sandbox_dir/$rel_inc
 Error Fingerprint: $fp
-
+${_issue_brief_block}
 SOVEREIGN REMEDIATION & ARCHITECTURAL INTEGRITY MANDATE:
 1. Examine the failure evidence, error traces, and reproduction details.
 2. OKF KNOWLEDGE GRAPH & BLAST-RADIUS ANALYSIS:
@@ -1368,6 +1438,7 @@ SOVEREIGN REMEDIATION & ARCHITECTURAL INTEGRITY MANDATE:
    - Never mutate the global host OS via unapproved global pip/npm installs during a run; if a CI job requires standard packages, declare them cleanly in 'scripts/ci/bootstrap_env.sh' / '.gitea/workflows/ci.yml' and guard optional Python imports with try/except fallbacks.
    ${_container_guidance}
    - Do NOT modify denylisted core files (lib/core/react*, lib/core/agent*, lib/comms/discord_bridge.sh, lib/comms/web.sh).
+   - WALLET & CAPITAL SAFETY (INVIOLABLE): NEVER read, modify, move, rename, or delete any file under .george/wallets/, .george/keystore/, or any wallet/key/credential path. To test missing-wallet or unconfigured-node failure modes, ALWAYS use an isolated temporary directory (e.g. GEORGE_DIR=\$(mktemp -d)) or Python monkeypatch/mocking inside unit tests.
    - Never bypass failing tests by adding top-level 'exit 0' skip guards; verify fixes hermetically via 'bash scripts/ci/hermetic_test_runner.sh <test_file>'.
 4. ADAPTIVE PATHFINDING & FALLBACKS:
    - If the failure stems from a missing external service or unconfigured provider (e.g. email, discord, gsuite), wire in graceful multi-provider fallbacks or disposable one-time adapters.
@@ -1376,13 +1447,118 @@ SOVEREIGN REMEDIATION & ARCHITECTURAL INTEGRITY MANDATE:
    - Do NOT call 'gitea_pr_create' or merge the branch yourself; the Sovereign Remediation controller automatically verifies your commits, enforces write-scope gates, and proposes the Pull Request after you finish.
 6. Verify your fix thoroughly by executing automated test suites before concluding."
 
-        if declare -f react_run &>/dev/null; then
+        local _worker_ran=0 ec=1
+        if [ "$worker_backend" = "agy" ] || [ "$worker_backend" = "auto" ]; then
+            local _agy_bin="${REMEDIATION_AGY_BIN:-}"
+            if [ -z "$_agy_bin" ]; then
+                _agy_bin=$(command -v agy 2>/dev/null || true)
+                [ -z "$_agy_bin" ] && [ -x "$HOME/.gemini/bin/agy" ] && _agy_bin="$HOME/.gemini/bin/agy"
+            fi
+            local _agy_model="${worker_agy_model:-${REMEDIATION_AGY_MODEL:-gemini-4-neon-high}}"
+            local _agy_eff="${REMEDIATION_AGY_EFFORT:-high}"
+            local _agy_to="${REMEDIATION_AGY_TIMEOUT:-1200}"
+            local _agy_sb="${REMEDIATION_AGY_SANDBOX_EXEC:-1}"
+            if [ -f "$orig_george_dir/swarm/proposal_config.json" ]; then
+                if [ -z "$worker_agy_model" ] && [ -z "${REMEDIATION_AGY_MODEL:-}" ]; then
+                    _agy_model=$(jq -r --arg d "$_agy_model" '.agy_model // $d' "$orig_george_dir/swarm/proposal_config.json" 2>/dev/null || echo "$_agy_model")
+                fi
+                _agy_eff=$(jq -r --arg d "$_agy_eff" '.agy_effort // $d' "$orig_george_dir/swarm/proposal_config.json" 2>/dev/null || echo "$_agy_eff")
+                _agy_to=$(jq -r --arg d "$_agy_to" '.agy_timeout_sec // $d' "$orig_george_dir/swarm/proposal_config.json" 2>/dev/null || echo "$_agy_to")
+                _agy_sb=$(jq -r 'if .agy_sandbox_exec == false then "0" else "1" end' "$orig_george_dir/swarm/proposal_config.json" 2>/dev/null || echo "$_agy_sb")
+            fi
+            [ -z "$_agy_model" ] && _agy_model="gemini-4-neon-high"
+
+            if [ -n "$_agy_bin" ] && [ -x "$_agy_bin" ]; then
+                ui_info "Dispatching Antigravity CLI remediation worker (${_agy_bin}, model=${_agy_model}, effort=${_agy_eff}, timeout=${_agy_to}s) on branch ${branch_name}..." | tee -a "$rem_log"
+
+                local _agy_prompt="You are running as an Antigravity CLI Autonomous Remediation Worker inside an isolated Blue Lodge git worktree.
+
+EXECUTION ENVIRONMENT:
+- Worktree root (ALL file edits MUST stay strictly inside here): ${sandbox_dir}
+- Remediation branch: ${branch_name}
+- Proposal / Task ID: ${proposal_key:-$task_id} (${task_id})
+
+OPERATOR VISIBILITY PROTOCOL (stream-json -> Live Task Bay):
+- Before each major phase, emit a concise 1-line progress header in your response so the operator monitoring the live Task Bay can track every decision clearly:
+  1. [Phase 1: Inspect & Reproduce] — read the cited files and verify the defect safely.
+  2. [Phase 2: Blast-Radius & Design] — check callers/dependents (grep / OKF graph) and confirm minimal bounded scope.
+  3. [Phase 3: Implement & Regression Test] — apply the minimal fix and add/update a hermetic regression test.
+  4. [Phase 4: Verify & Commit] — run targeted tests, verify clean git status/diff, and commit on ${branch_name}.
+- Conclude with a concise Markdown summary: Root Cause, Files Changed, Tests Verified, and Commit SHA.
+
+STRICT SAFETY & SCOPE GUARDRAILS:
+- NEVER read, modify, move, rename, or delete any wallet, keystore, SSH key, or secret file (.george/wallets/*, .george/keystore/*, .george/keys.conf, .env). To simulate missing wallets/configs in tests, ALWAYS use an isolated temporary directory (mktemp -d / GEORGE_DIR override) or in-memory monkeypatching.
+- NEVER modify denylisted core files (lib/core/react*, lib/core/agent*, lib/comms/discord_bridge.sh, lib/comms/web.sh) or commit anything under .george/ or .sandboxes/.
+- NEVER push branches or open/merge PRs yourself — commit cleanly on ${branch_name} and exit; the Sovereign Remediation controller audits, pushes, and opens the PR.
+
+${rem_prompt}"
+
+                local -a _agy_args=(
+                    --print
+                    --add-dir "$sandbox_dir"
+                    --disable-slash-commands
+                    --model "$_agy_model"
+                    --print-timeout "${_agy_to}s"
+                    --output-format stream-json
+                )
+                # Only pass --effort when the model slug does not already pin a tier suffix
+                # (-low/-medium/-high/-xhigh/-max) and is not an Orchestrator slug (CLI rejects --effort on Orchestrator).
+                local _agy_model_low="${_agy_model,,}"
+                if [ -n "$_agy_eff" ] && [[ ! "$_agy_model_low" =~ -(low|medium|high|xhigh|max)$ ]] && [[ "$_agy_model_low" != *orchestrator* ]]; then
+                    _agy_args+=(--effort "$_agy_eff")
+                fi
+                if [ "$_agy_sb" = "1" ]; then
+                    _agy_args+=(--sandbox --dangerously-skip-permissions)
+                else
+                    _agy_args+=(--mode accept-edits)
+                fi
+
+                local _agy_fmt_py="$orig_lodge_dir/.venv/bin/python"
+                [ -x "$_agy_fmt_py" ] || _agy_fmt_py="python3"
+                local _agy_fmt_script="$orig_lodge_dir/lib/tools/agy_stream_formatter.py"
+                if [ -f "$_agy_fmt_script" ] && command -v "$_agy_fmt_py" &>/dev/null; then
+                    ( cd "$sandbox_dir" && "$_agy_bin" "${_agy_args[@]}" "$_agy_prompt" 2>&1 ) \
+                        | "$_agy_fmt_py" -u "$_agy_fmt_script" \
+                            --model "$_agy_model" \
+                            --task-id "$task_id" \
+                            --events-log "$rem_runtime_dir/agy_events.jsonl" \
+                            --status-file "$rem_runtime_dir/agy_status.json" \
+                        | tee -a "$rem_log"
+                    local _agy_ec=${PIPESTATUS[0]} _fmt_ec=${PIPESTATUS[1]}
+                    ec=$_agy_ec
+                    [ "$ec" -eq 0 ] && [ "$_fmt_ec" -ne 0 ] && ec=$_fmt_ec
+                else
+                    ( cd "$sandbox_dir" && "$_agy_bin" "${_agy_args[@]}" "$_agy_prompt" ) 2>&1 | tee -a "$rem_log"
+                    ec=${PIPESTATUS[0]}
+                fi
+                _worker_ran=1
+                # On auto mode, if AGY failed or produced zero commits, cleanly reset and fall back to local react_run
+                local _agy_commits
+                _agy_commits=$(git -C "$sandbox_dir" rev-list --count "${worktree_base_sha}..HEAD" 2>/dev/null || echo 0)
+                if [ "$worker_backend" = "auto" ] && { [ "$ec" -ne 0 ] || [ "${_agy_commits:-0}" -eq 0 ]; }; then
+                    ui_warn "Antigravity worker (${_agy_model}) returned ec=${ec} (commits=${_agy_commits}); resetting worktree and falling back to local Lodge worker." | tee -a "$rem_log"
+                    git -C "$sandbox_dir" reset --hard "${worktree_base_sha}" >/dev/null 2>&1 || true
+                    git -C "$sandbox_dir" clean -fd >/dev/null 2>&1 || true
+                    _worker_ran=0
+                fi
+            elif [ "$worker_backend" = "agy" ]; then
+                echo "[remediation] Requested AGY worker binary not found; cannot execute agy backend." | tee -a "$rem_log"
+                _worker_ran=1
+                ec=1
+            fi
+        fi
+
+        if [ "$_worker_ran" -eq 0 ] && declare -f react_run &>/dev/null; then
             export AGENT_SOVEREIGN_REMEDIATION=1
             export REACT_SESSION_ID="remediation_${task_id}"
             react_run "$rem_prompt" "$sandbox_dir" "${AGENT_REMEDIATION_MAX_TURNS:-200}" 1.0 "remediation_${task_id}" "remediation" 2>&1 | tee -a "$rem_log"
-            local ec=${PIPESTATUS[0]}
+            ec=${PIPESTATUS[0]}
             unset AGENT_SOVEREIGN_REMEDIATION
             unset REACT_SESSION_ID
+            _worker_ran=1
+        fi
+
+        if [ "$_worker_ran" -eq 1 ]; then
             if [ "$ec" -eq 0 ]; then
                 rem_success=0
                 # Unconditional post-react syntax check on modified files (Bash, Python, JS)
@@ -1614,7 +1790,18 @@ ${diff_stat:-No diff stat available}
                                 git -C "$target_repo_dir" fetch "$target_git_remote" "$target_base_branch" >/dev/null 2>&1 || true
                                 local cur_branch
                                 cur_branch=$(git -C "$target_repo_dir" branch --show-current 2>/dev/null)
-                                if [ "$cur_branch" = "$target_base_branch" ]; then
+                                if [ "$target_kind" != "module" ] && { [ "$target_base_branch" = "develop" ] || [[ "$target_base_branch" == ecotype/* ]]; }; then
+                                    # Keep local develop, active ecotype/<node>, gitea, and origin in lockstep
+                                    declare -f pr_sync_develop_remotes &>/dev/null || source "$orig_lodge_dir/lib/agents/pr.sh" 2>/dev/null || true
+                                    if declare -f pr_sync_develop_remotes &>/dev/null; then
+                                        pr_sync_develop_remotes "$target_repo_dir" >/dev/null 2>&1 || true
+                                        ui_ok "Lockstep synchronized ${target_gitea_repo} (${cur_branch:-detached}, ${target_base_branch}, gitea, origin)."
+                                    elif [ "$cur_branch" = "$target_base_branch" ]; then
+                                        git -C "$target_repo_dir" merge --ff-only "${target_git_remote}/${target_base_branch}" >/dev/null 2>&1 || \
+                                        git -C "$target_repo_dir" merge -m "Merge sovereign remediation #${pr_num}" "${target_git_remote}/${target_base_branch}" >/dev/null 2>&1 || true
+                                        ui_ok "Local ${target_gitea_repo}@${target_base_branch} synchronized."
+                                    fi
+                                elif [ "$cur_branch" = "$target_base_branch" ]; then
                                     git -C "$target_repo_dir" merge --ff-only "${target_git_remote}/${target_base_branch}" >/dev/null 2>&1 || \
                                     git -C "$target_repo_dir" merge -m "Merge sovereign remediation #${pr_num}" "${target_git_remote}/${target_base_branch}" >/dev/null 2>&1 || true
                                     ui_ok "Local ${target_gitea_repo}@${target_base_branch} synchronized."
@@ -1625,6 +1812,11 @@ ${diff_stat:-No diff stat available}
                                 fi
                                 # Clean up remediation branch on Gitea
                                 git -C "$target_repo_dir" push "$target_git_remote" --delete "$branch_name" >/dev/null 2>&1 || true
+                                # Trigger non-blocking swarm fleet sync when core develop receives a verified remediation merge
+                                if [ "$target_kind" != "module" ] && [ "$target_base_branch" = "develop" ]; then
+                                    declare -f swarm_auto_sync_fleet_async &>/dev/null || source "$orig_lodge_dir/lib/agents/swarm.sh" 2>/dev/null || true
+                                    declare -f swarm_auto_sync_fleet_async &>/dev/null && LODGE_DIR="$orig_lodge_dir" swarm_auto_sync_fleet_async "develop" "remediation_pr_${pr_num}" || true
+                                fi
                             fi
                         fi
 
@@ -1694,12 +1886,40 @@ ${diff_stat:-No diff stat available}
                 mqtt_publish "george/remediation/${task_id}/resolution" "$res_payload" >/dev/null 2>&1 || true
             fi
 
+            # Sync proposal state on completion
+            if [ -n "${proposal_key:-}" ] && command -v python3 &>/dev/null; then
+                LODGE_DIR="$orig_lodge_dir" GEORGE_DIR="$orig_george_dir" python3 - "$proposal_key" "${pr_num:-}" "$branch_name" <<'PY' >/dev/null 2>&1 || true
+import sys
+sys.path.insert(0, str(__import__("os").environ.get("LODGE_DIR", ".")) + "/lib/agents")
+import swarm_proposals
+swarm_proposals.update_proposal_remediation_outcome(
+    sys.argv[1],
+    status="completed",
+    pr_url=(f"PR #{sys.argv[2]}" if sys.argv[2] else ""),
+    detail=f"Remediation verified on branch {sys.argv[3]}",
+)
+PY
+            fi
+
             # Notify operator of success
             remediation_notify_dispatch "$task_id" "$title" "RESOLVED" \
                 "Autonomous remediation completed and verified cleanly. Issue closed and archived."
         else
             echo "[REMEDIATION_FAILED]" >> "$rem_log"
             ui_warn "Remediation verification did not pass clean gate."
+
+            if [ -n "${proposal_key:-}" ] && command -v python3 &>/dev/null; then
+                LODGE_DIR="$orig_lodge_dir" GEORGE_DIR="$orig_george_dir" python3 - "$proposal_key" "$branch_name" <<'PY' >/dev/null 2>&1 || true
+import sys
+sys.path.insert(0, str(__import__("os").environ.get("LODGE_DIR", ".")) + "/lib/agents")
+import swarm_proposals
+swarm_proposals.update_proposal_remediation_outcome(
+    sys.argv[1],
+    status="failed",
+    detail=f"Remediation verification failed on branch {sys.argv[2]}",
+)
+PY
+            fi
 
             # Mark sandbox as Failed before culling
             if declare -f task_fsm_transition &>/dev/null; then

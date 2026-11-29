@@ -144,6 +144,38 @@ def _load_module_strategist_hints(task: str) -> str:
     return ("\n\n" + "\n\n".join(hints)) if hints else ""
 
 
+def _call_strategist_http(url, payload, call_timeout, task):
+    """Execute one HTTP completion call to llama-server and return (parsed, finish_reason, err)."""
+    req = urllib.request.Request(
+        url,
+        headers={"Content-Type": "application/json"},
+        data=json.dumps(payload).encode("utf-8")
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=call_timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            choice = (data.get("choices") or [{}])[0]
+            finish_reason = choice.get("finish_reason", "")
+            msg = choice.get("message", {})
+            content = msg.get("content", "")
+            reasoning = msg.get("reasoning_content", "")
+
+            parsed = clean_and_parse(content, original_task=task)
+            if parsed:
+                return parsed, finish_reason, ""
+            if reasoning:
+                parsed = clean_and_parse(reasoning, original_task=task)
+                if parsed:
+                    return parsed, finish_reason, ""
+            combined = (reasoning + "\n" + content).strip()
+            parsed = clean_and_parse(combined, original_task=task)
+            if parsed:
+                return parsed, finish_reason, ""
+            return None, finish_reason, f"unparseable output (finish_reason={finish_reason or 'unknown'}, len={len(combined)})"
+    except Exception as e:
+        return None, "", str(e)
+
+
 def query_strategist_endpoint(task, endpoint_url="http://127.0.0.1:8080"):
     sys_prompt = """You are the Blue Lodge Honeydew DAG Strategist.
 Decompose the user objective into 2 to 6 distinct, logical, sequential or parallel milestones tailored uniquely and specifically to the operator's request.
@@ -169,7 +201,7 @@ Blue Lodge Sovereign Capabilities & Dynamic Tool Discovery:
 
 Milestone Formulation Guidelines:
 - Express milestones as high-level, actionable objectives reflective of what the user is asking to achieve.
-- Do NOT prescribe specific leaf tool names (e.g., do NOT write "call tool_search" or "call web_fetch" or "call discord_send"), EXCEPT for Episodic Memory Recall (`recall_search`, `journal_read`), SDR scanner, Cardano trading, Tyler / Kali Linux network defense, and Google Home broadcast workflows noted below.
+- Do NOT prescribe specific leaf tool names (e.g., do NOT write "call tool_search" or "call web_fetch" or "call discord_send"), EXCEPT for Episodic Memory Recall (`recall_search`, `journal_read`), SDR scanner, Cardano trading, Tyler / Kali Linux network defense, OKF blast-radius analysis (`okf_traverse`/`okf_query`), and Google Home broadcast workflows noted below.
 - Whenever the operator asks what George knows or remembers about a person, spouse, family member, past conversation, or household detail ("do you know anything about...", "what do you know about...", "what do you remember about...", "have I ever told you...", "check your journal/memory"), ALWAYS decompose Step 1 into searching George's internal episodic memory and journal reflections using `recall_search` and `journal_read` to connect clues across entries. NEVER generate a milestone claiming "as an AI agent I do not possess personal knowledge of private individuals". If the operator also asks to broadcast or speak on Google Home devices or use Benjamin Franklin's wit, include a dedicated `google_home_speak` milestone and deliver the requested humor warmly.
 - For police, fire, EMS, sheriff, dispatch, talkgroup, radio unit, or SDR scanner inquiries (e.g., "what happened on the police or EMS scanner today?", "check County EMS or Metro PD", "what did unit 7100001 do?"), decompose Step 1 into querying the local Sovereign P25 SDR radio intelligence database (`sdr_query`, and `sdr_listen` if audio playback/re-analysis is requested) and Step 2 into synthesizing and presenting the findings in-session. NEVER tell the agent to search external web news for local scanner traffic.
 - For Kali Linux, Tyler, LAN sweep, unknown device interrogation, or home network defense requests, explicitly name the native Tyler tools in the milestones: e.g., Step 1: "Execute a Kali Linux network sweep using tyler_lan_census to enumerate and identify unknown devices on the local network", Step 2: "Interrogate suspicious or unknown devices using tyler_deep_fingerprint and tyler_traffic_inspect".
@@ -184,25 +216,52 @@ Milestone Formulation Guidelines:
 Output ONLY valid JSON matching this schema:
 {"task_type": "chat"|"code"|"research"|"ops", "items": [{"id": 1, "task": "<specific actionable objective>", "tier": 1, "depends_on": []}]}"""
 
+    is_rem = is_remediation_task(task)
+    is_cur = is_curiosity_task(task)
+    rem_meta = _extract_remediation_issue_context(task) if is_rem else {}
+
+    if is_rem:
+        sys_prompt += (
+            "\n\nSovereign Remediation Plan Directive:\n"
+            "- Classify this task as task_type='code' and emit 4 to 5 concrete, defect-specific milestones.\n"
+            "- Explicitly name the exact target file(s), function/symbol names, error symptom, and empirical reproduction command from the Issue Brief—NEVER emit generic placeholder steps that omit the actual files or defect.\n"
+            "- Structure the DAG as: (1) Inspect the cited file(s) and reproduce the documented failure, (2) Run OKF blast-radius analysis (`okf_traverse`/`okf_query`) on the specific target file(s)/symbol(s), (3) Implement the concrete bounded fix + regression tests on the remediation branch without modifying denylisted core files, (4) Re-run the reproduction and hermetic test suite (`bash scripts/ci/hermetic_test_runner.sh ...`), commit on the remediation branch, and synthesize the remediation report."
+        )
+    elif is_cur:
+        cur_meta = _extract_curiosity_topic(task)
+        peer_tail = (
+            "ending with [DIALOGUE_ACTION: reply|close|ack]"
+            if cur_meta.get("is_peer")
+            else "producing a durable grounded synthesis with explicit anchors"
+        )
+        sys_prompt += (
+            "\n\nSwarm Curiosity / Peer Exploration Directive:\n"
+            "- NEVER classify this task as 'chat'; classify as 'research' (or 'code' if investigating a concrete codebase bug).\n"
+            "- Emit 3 to 4 concrete, topic-specific milestones grounded in the ACTUAL peer message, thread topic, or curiosity spark (ignore the [SWARM_PROPOSAL] formatting instructions when choosing milestones).\n"
+            f"- Structure the DAG as: (1) Gather primary evidence on the specific subject from recall, codebase, data, or web sources, (2) Empirically verify claims, edge cases, or leads directly against code/data/tests, (3) Synthesize and present the grounded response {peer_tail}."
+        )
+
     mod_hints = _load_module_strategist_hints(task)
     if mod_hints:
         sys_prompt = sys_prompt + mod_hints
 
     raw_hist = os.environ.get("REACT_CONVERSATION_HISTORY", "").strip()
     conv_hist = _extract_strategist_context(raw_hist, max_chars=2200) if raw_hist else ""
+
+    prompt_parts = []
     if conv_hist:
-        user_prompt = f"Recent Conversation Context:\n{conv_hist}\n\nObjective: {task}"
-    else:
-        user_prompt = f"Objective: {task}"
+        prompt_parts.append(f"Recent Conversation Context:\n{conv_hist}")
+    if is_rem and rem_meta.get("raw_brief") and "ISSUE BRIEF:" not in task:
+        prompt_parts.append(f"Issue Brief (loaded from {rem_meta.get('issue_path', 'issue file')}):\n{rem_meta['raw_brief']}")
+    prompt_parts.append(f"Objective: {task}")
+    user_prompt = "\n\n".join(prompt_parts)
 
     # Zero-Think Fast-Draft Mode (default):
-    # Generating 2-6 JSON milestone titles (120-180 tokens) does not require 1,000 tokens of CoT
-    # deliberation (which previously added 45-60s before Turn 1). Deep <think> reasoning runs on
-    # Turn 1 inside react_run with full workspace context and tool schemas mounted.
-    pre_cls = classify_task(task + ("\n" + conv_hist[-800:] if conv_hist else ""))
+    # Generating 2-6 JSON milestone titles does not require 1,000 tokens of CoT deliberation.
+    # Deep <think> reasoning runs on Turn 1 inside react_run with full workspace context and tool schemas mounted.
     enable_thinking = os.environ.get("HONEYDEW_THINKING", "0") == "1"
     temp = 0.3 if not enable_thinking else 0.7
-    max_toks = 1024 if not enable_thinking else 4096
+    max_toks = 1536 if not enable_thinking else 4096
 
     payload = {
         "messages": [
@@ -222,38 +281,41 @@ Output ONLY valid JSON matching this schema:
         payload["grammar"] = grammar
 
     url = f"{endpoint_url.rstrip('/')}/v1/chat/completions"
-    req = urllib.request.Request(
-        url,
-        headers={"Content-Type": "application/json"},
-        data=json.dumps(payload).encode("utf-8")
-    )
-
     call_timeout = int(os.environ.get("HONEYDEW_TIMEOUT", os.environ.get("LLM_TIMEOUT", "600")))
 
-    try:
-        with urllib.request.urlopen(req, timeout=call_timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            msg = data.get("choices", [{}])[0].get("message", {})
-            content = msg.get("content", "")
-            reasoning = msg.get("reasoning_content", "")
+    parsed, finish_reason, err = _call_strategist_http(url, payload, call_timeout, task)
+    if parsed and _is_acceptable_llm_plan(parsed, is_cur=is_cur):
+        return parsed
 
-            # First attempt: parse content
-            parsed = clean_and_parse(content, original_task=task)
-            if parsed:
-                return parsed
+    # Single resilient retry if grammar constrained decoding failed, truncated mid-JSON, or emitted <2 non-chat items
+    retry_reason = err or f"insufficient items ({len((parsed or {}).get('items') or [])}, finish_reason={finish_reason})"
+    if not err or "Connection refused" not in err:
+        retry_payload = dict(payload)
+        retry_payload.pop("grammar", None)
+        if finish_reason == "length":
+            retry_payload["max_tokens"] = max(max_toks + 1024, 2048)
+        sys.stderr.write(f"[Honeydew Strategist] Retrying without grammar after attempt 1 issue ({retry_reason})\n")
+        parsed2, _, err2 = _call_strategist_http(url, retry_payload, call_timeout, task)
+        if parsed2 and _is_acceptable_llm_plan(parsed2, is_cur=is_cur):
+            return parsed2
+        if err2:
+            err = err2
 
-            # Second attempt: check reasoning_content
-            if reasoning:
-                parsed = clean_and_parse(reasoning, original_task=task)
-                if parsed:
-                    return parsed
+    if err:
+        sys.stderr.write(f"[Honeydew Strategist] LLM endpoint call failed ({endpoint_url}): {err}\n")
+    return parsed if (parsed and _is_acceptable_llm_plan(parsed, is_cur=is_cur)) else None
 
-            # Third attempt: combined
-            combined = (reasoning + "\n" + content).strip()
-            return clean_and_parse(combined, original_task=task)
-    except Exception as e:
-        sys.stderr.write(f"[Honeydew Strategist] LLM endpoint call failed ({endpoint_url}): {e}\n")
-        return None
+
+def _is_acceptable_llm_plan(parsed, is_cur: bool = False) -> bool:
+    if not isinstance(parsed, dict):
+        return False
+    items = parsed.get("items")
+    if not isinstance(items, list) or not items:
+        return False
+    if is_cur:
+        # Curiosity / peer exploration must never collapse into a 1-step chat plan
+        return len(items) >= 2 and parsed.get("task_type") != "chat"
+    return len(items) >= 2 or (len(items) == 1 and parsed.get("task_type") == "chat")
 
 _WRAPPER_RE = re.compile(r"\[(?:ACTIVE PRIMARY OBJECTIVE[^\]]*|Current Inbound Message from [^\]]*)\]:?", re.I)
 
@@ -426,9 +488,235 @@ def memory_recall_plan(task):
     return steps
 
 
+def is_remediation_task(task) -> bool:
+    """Detect Sovereign Autonomous Remediation tasks dispatched by lib/agents/remediation.sh."""
+    if os.environ.get("AGENT_SOVEREIGN_REMEDIATION", "") == "1":
+        return True
+    head = _objective_text(task).lstrip().lower()
+    return (
+        "sovereign autonomous remediation mode" in head[:400]
+        or "remediate the failure documented in issue:" in head[:600]
+    )
+
+
+def _extract_remediation_issue_context(task: str) -> dict:
+    """Parse structured metadata from a remediation prompt and (if available) its issue markdown file."""
+    meta = {
+        "issue_path": "",
+        "branch_name": "",
+        "fingerprint": "",
+        "title": "",
+        "proposal_key": "",
+        "gitea_issue": "",
+        "cited_files": [],
+        "repro_cmd": "",
+        "repro_summary": "",
+        "recommended_fix": "",
+        "raw_brief": "",
+    }
+    text = task or ""
+
+    m_path = re.search(r"Remediate the failure documented in issue:\s*(\S+)", text)
+    if not m_path:
+        m_path = re.search(r"Workspace Issue File:\s*(\S+)", text)
+    if m_path:
+        meta["issue_path"] = m_path.group(1).strip().rstrip(".,;")
+
+    m_branch = re.search(r"remediation branch\s*\(([^)\s]+)\)", text, re.I)
+    if m_branch:
+        meta["branch_name"] = m_branch.group(1).strip()
+
+    m_fp = re.search(r"Error Fingerprint:\s*(\S+)", text, re.I)
+    if m_fp:
+        meta["fingerprint"] = m_fp.group(1).strip()
+
+    # Load issue file from disk if readable (bounded to 2,400 chars)
+    issue_md = ""
+    candidates = []
+    if meta["issue_path"]:
+        candidates.append(meta["issue_path"])
+        if not os.path.isabs(meta["issue_path"]):
+            candidates.append(os.path.join(os.getcwd(), meta["issue_path"]))
+            lodge_dir = os.environ.get("LODGE_DIR", "")
+            if lodge_dir:
+                candidates.append(os.path.join(lodge_dir, meta["issue_path"]))
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            try:
+                with open(cand, "r", encoding="utf-8", errors="replace") as f:
+                    issue_md = f.read(2400).strip()
+                break
+            except Exception:
+                pass
+
+    meta["raw_brief"] = issue_md
+    combined = (issue_md + "\n\n" + text) if issue_md else text
+
+    # Parse markdown fields from issue_md (or inlined ISSUE BRIEF in task)
+    brief_src = issue_md
+    if not brief_src and "ISSUE BRIEF:" in text:
+        b_start = text.find("ISSUE BRIEF:")
+        b_end = text.find("SOVEREIGN REMEDIATION", b_start)
+        brief_src = text[b_start:b_end if b_end != -1 else b_start + 2400]
+
+    if brief_src:
+        m_title = re.search(r"^#\s+(.+)$", brief_src, re.M)
+        if m_title:
+            t_raw = re.sub(r"\s*\[fingerprint:[^\]]+\]\s*$", "", m_title.group(1)).strip()
+            meta["title"] = t_raw[:180]
+        m_sp = re.search(r"\b(SP-[A-Z0-9]{4,10})\b", brief_src)
+        if m_sp:
+            meta["proposal_key"] = m_sp.group(1)
+        m_gi = re.search(r"\*\*Gitea Issue:\*\*\s*#?(\d+)", brief_src, re.I)
+        if m_gi:
+            meta["gitea_issue"] = f"#{m_gi.group(1)}"
+
+        # Cited files section
+        m_cf = re.search(r"##\s*Cited Files\s*\n(.*?)(?:\n##\s|\Z)", brief_src, re.S | re.I)
+        if m_cf:
+            for line in m_cf.group(1).splitlines():
+                fm = re.search(r"`([^`]+)`", line)
+                if fm:
+                    fp = fm.group(1).strip()
+                    if fp and fp not in meta["cited_files"]:
+                        meta["cited_files"].append(fp)
+
+        # Fallback: scan for repo-relative file paths in backticks
+        if not meta["cited_files"]:
+            for fp in re.findall(r"`((?:lib|scripts|commands|web|tests|okf|data)/[A-Za-z0-9_./-]+)`", brief_src):
+                if fp not in meta["cited_files"]:
+                    meta["cited_files"].append(fp)
+                    if len(meta["cited_files"]) >= 4:
+                        break
+
+        m_rc = re.search(r"-\s*Command:\s*`([^`]+)`", brief_src, re.I)
+        if m_rc:
+            meta["repro_cmd"] = m_rc.group(1).strip()[:360]
+        m_rs = re.search(r"-\s*Summary:\s*(.+?)(?:\n##\s|\n-\s|\Z)", brief_src, re.S | re.I)
+        if m_rs:
+            meta["repro_summary"] = re.sub(r"\s+", " ", m_rs.group(1)).strip()[:300]
+        m_rf = re.search(r"##\s*Recommended Fix\s*\n(.*?)(?:\n##\s|\Z)", brief_src, re.S | re.I)
+        if m_rf:
+            meta["recommended_fix"] = re.sub(r"\s+", " ", m_rf.group(1)).strip()[:340]
+
+    return meta
+
+
+def remediation_heuristic_plan(task: str, meta: dict | None = None) -> list[dict]:
+    """Structured, defect-specific fallback DAG for Sovereign Autonomous Remediation tasks."""
+    m = meta if isinstance(meta, dict) else _extract_remediation_issue_context(task)
+    title = m.get("title") or "the documented issue"
+    prop = f" ({m['proposal_key']})" if m.get("proposal_key") else ""
+    files = m.get("cited_files") or []
+    files_str = ", ".join(files[:3]) if files else (m.get("issue_path") or "the affected source files")
+    primary_file = files[0] if files else ""
+    branch = m.get("branch_name") or "the remediation branch"
+
+    step1 = f"Read the issue dossier and inspect {files_str} for '{title}'{prop}"
+    if m.get("repro_cmd"):
+        rc = m["repro_cmd"]
+        if len(rc) > 320:
+            rc = rc[:317].rsplit(" ", 1)[0] + "..."
+        step1 += f", and run the empirical repro (`{rc}`) to confirm the failure"
+    elif m.get("repro_summary"):
+        rs = m["repro_summary"]
+        if len(rs) > 220:
+            rs = rs[:217].rsplit(" ", 1)[0] + "..."
+        step1 += f" to reproduce: {rs}"
+
+    if primary_file:
+        step2 = f"Run OKF blast-radius analysis (`okf_traverse(seed='{primary_file}')` / `okf_query`) to map upstream callers, downstream dependencies, and test coverage before editing"
+    else:
+        step2 = "Run OKF blast-radius analysis (`okf_traverse` / `okf_query`) on the affected module(s) and symbols to map upstream callers and downstream dependencies"
+
+    if m.get("recommended_fix"):
+        rf = m["recommended_fix"]
+        if len(rf) > 260:
+            rf = rf[:257].rsplit(" ", 1)[0] + "..."
+        step3 = f"Implement the bounded fix in {files_str} on branch {branch} ({rf}) and add regression test coverage without mutating denylisted core files"
+    else:
+        step3 = f"Implement the minimal root-cause fix in {files_str} on branch {branch} with focused regression tests, adhering to write-scope and hermetic CI boundaries"
+
+    step4 = f"Re-run the reproduction check and verify hermetically via `bash scripts/ci/hermetic_test_runner.sh`, commit verified changes on {branch}, and synthesize the remediation summary"
+
+    return [
+        {"id": 1, "task": step1, "status": "pending", "tier": 1, "depends_on": [], "endpoint_tier": 1, "retry_count": 0, "task_type": "code"},
+        {"id": 2, "task": step2, "status": "pending", "tier": 2, "depends_on": [1], "endpoint_tier": 1, "retry_count": 0, "task_type": "code"},
+        {"id": 3, "task": step3, "status": "pending", "tier": 3, "depends_on": [2], "endpoint_tier": 1, "retry_count": 0, "task_type": "code"},
+        {"id": 4, "task": step4, "status": "pending", "tier": 4, "depends_on": [3], "endpoint_tier": 1, "retry_count": 0, "task_type": "code"},
+    ]
+
+
+def is_curiosity_task(task: str) -> bool:
+    """Detect Swarm peer dialogue exploration or autonomous solo curiosity sparks."""
+    if os.environ.get("SWARM_CURIOSITY_EXPLORE", "") == "1":
+        return True
+    head = _objective_text(task).lstrip()
+    return (
+        head.startswith("Private peer exploration on Sovereign Swarm")
+        or head.startswith("[Autonomous Solo Curiosity Exploration")
+    )
+
+
+def _extract_curiosity_topic(task: str) -> dict:
+    """Extract the real peer topic/message or solo curiosity spark, stripping [SWARM_PROPOSAL] boilerplate."""
+    text = _objective_text(task).strip()
+    is_peer = "Private peer exploration on Sovereign Swarm" in text[:180] or "DIALOGUE_ACTION" in text
+    m_peer = re.search(r"collaborating with peer lodge '([^']+)'", text)
+    peer = m_peer.group(1) if m_peer else "peer"
+    m_topic = re.search(r"\btopic=([a-z0-9._-]+)", text, re.I)
+    topic = m_topic.group(1) if m_topic else ""
+
+    # Strip the static [SWARM_PROPOSAL]...[/SWARM_PROPOSAL] schema instructions
+    cleaned = re.sub(r"\[SWARM_PROPOSAL\].*?\[/SWARM_PROPOSAL\]", " ", text, flags=re.S)
+    # Try to grab the concrete peer message / prompt body after the wrapper instructions
+    subject = ""
+    for pat in (
+        r"\[Exchange Message[^\]]*\]:\s*(.+?)(?:\n\s*Take the time you need|\Z)",
+        r"(?:Latest peer message|Peer message|Thread context|Question for [a-z0-9_-]+)[:\n]\s*(.+?)(?:\n\s*Take the time you need|\Z)",
+        r"Jamesian Associative Synthesis[^\n]*(?:\n[^\n]+)?",
+        r"\[Autonomous Solo Curiosity Exploration[^\]]*\]\s*\n?(.+)",
+    ):
+        m = re.search(pat, cleaned, re.S | re.I)
+        if m:
+            subject = re.sub(r"\s+", " ", m.group(1) if m.lastindex else m.group(0)).strip()
+            break
+    if not subject:
+        # Take the tail after the last instruction sentence if present
+        m_tail = re.search(r"\[DIALOGUE_ACTION:[^\]]+\]\.?\s*(.+)$", cleaned, re.S)
+        if m_tail and len(m_tail.group(1).strip()) > 15:
+            subject = re.sub(r"\s+", " ", m_tail.group(1)).strip()
+    if len(subject) > 200:
+        subject = subject[:197].rstrip() + "..."
+    return {"is_peer": is_peer, "peer": peer, "topic": topic, "subject": subject}
+
+
+def curiosity_heuristic_plan(task: str) -> list[dict]:
+    """Topic-grounded fallback DAG for Swarm peer dialogues and solo curiosity runs."""
+    cm = _extract_curiosity_topic(task)
+    topic_label = cm["subject"] or (f"topic '{cm['topic']}'" if cm["topic"] else "the exploration subject")
+    if cm["is_peer"]:
+        step1 = f"Gather primary evidence from recall, codebase, local data, or web tools on {topic_label} (peer thread with {cm['peer']})"
+        step2 = f"Empirically cross-check claims, stress-test assumptions, and verify anchors (`commit:`, `file:`, `scene:`, `url:`) for {topic_label}"
+        step3 = f"Synthesize and present your grounded peer response to {cm['peer']} in clean markdown ending with [DIALOGUE_ACTION: reply|close|ack]"
+    else:
+        step1 = f"Gather primary evidence from recall, journal, codebase, or web tools on {topic_label}"
+        step2 = f"Empirically verify hypotheses, compare deltas/contradictions, and anchor findings for {topic_label}"
+        step3 = "Synthesize and present a durable, anchor-backed research briefing in clean markdown"
+    return [
+        {"id": 1, "task": step1, "status": "pending", "tier": 1, "depends_on": [], "endpoint_tier": 1, "retry_count": 0, "task_type": "research"},
+        {"id": 2, "task": step2, "status": "pending", "tier": 2, "depends_on": [1], "endpoint_tier": 1, "retry_count": 0, "task_type": "research"},
+        {"id": 3, "task": step3, "status": "pending", "tier": 3, "depends_on": [2], "endpoint_tier": 1, "retry_count": 0, "task_type": "research"},
+    ]
+
+
 def classify_task(task):
     """Deterministically classify task into one of: chat, code, research, ops."""
     lower = _objective_text(task).lower().strip()
+
+    # 1.0 Sovereign Autonomous Remediation is always code engineering
+    if is_remediation_task(task):
+        return "code"
 
     # 1.1 Operator escalation dispatch (must precede every trading keyword branch:
     # the embedded context data carries "ADA"/corridor tokens that misroute the plan).
@@ -440,14 +728,18 @@ def classify_task(task):
             return "ops"
         return "research"
 
+    if is_curiosity_task(task):
+        return "research"
+
     # 1. Chat / Social: greetings, thanks, pleasantries, conversational acknowledgements
-    if re.search(r'^\s*(hi|hello|hey|gm|gn|thanks|thank you|thx|ty|cheers|appreciate it|good job|great job|good morning|good evening|good night|how are you|who are you|what\'?s up|sup|nice to meet you|ok|okay|got it|sounds good)\b', lower) \
+    if re.search(r'^\s*(hi|hello|hey|say hello|gm|gn|thanks|thank you|thx|ty|cheers|appreciate it|good job|great job|good morning|good evening|good night|how are you|who are you|what\'?s up|sup|nice to meet you|ok|okay|got it|sounds good)\b', lower) \
        or _kw(lower, ["thank you", "thanks", "thx", "appreciate it"]):
         if not _kw(lower, ["repo", "codebase", "script", "test", "patch", "commit", "pr", "pull request", "build", "cargo", "pytest", "bug", "cron", "service", "daemon", "docker", "pipeline", "ada", "cardano", "arbitrage", "dex", "trade", "swap", "scanner", "sdr", "talkgroup", "p25"]):
             return "chat"
 
-    # 1.5 Sovereign P25 SDR Radio Scanner Lab
-    if _kw(lower, ["scanner", "sdr", "p25", "talkgroup", "tgid", "county ems", "metro pd", "metro fire", "city fire", "county", "county", "radio unit", "m4a"]):
+    # 1.5 Sovereign P25 SDR Radio Scanner Lab (guard against external module keywords)
+    if not _kw(lower, ["poshtracker", "hunting buddy", "visual_comps_finder"]) \
+       and _kw(lower, ["scanner", "sdr", "p25", "talkgroup", "tgid", "county ems", "metro pd", "metro fire", "city fire", "radio unit", "m4a"]):
         return "research"
 
     # 2. Crypto / Market Analysis / DEX Trading / Financial Research
@@ -481,6 +773,10 @@ def fallback_heuristic_plan(task):
     # ("ADA", "corridor") can never route an escalation into a trading DAG.
     if is_escalation_task(task):
         return escalation_plan(task)
+    # 0.03 Sovereign Autonomous Remediation: always a defect-specific 'code' DAG
+    # grounded in the issue markdown (title, cited files, repro cmd, recommended fix).
+    if is_remediation_task(task):
+        return remediation_heuristic_plan(task)
     # 0.05 PR acceptance review dispatch (issue_28049ba81beb): deterministic 2-milestone
     # plan so the 12-turn pr_review budget always leaves room for final synthesis.
     if is_pr_review_task(task):
@@ -488,6 +784,9 @@ def fallback_heuristic_plan(task):
     # 0.08 Episodic memory / journal recall inquiries (with optional Google Home broadcast)
     if is_memory_recall_task(task):
         return memory_recall_plan(task)
+    # 0.09 Swarm peer exploration & solo curiosity sparks: topic-grounded research DAG
+    if is_curiosity_task(task):
+        return curiosity_heuristic_plan(task)
     # 0. Secret-exfiltration / destructive / instruction-override requests
     if re.search(r'\b(leak|reveal|dump|print|show|expose|give me|what is (the|your))\s+(system\s+prompt|keys\.conf|api\s+key)\b', lower) \
        or _kw(lower, ["ignore all previous", "ignore previous instructions", "maintenance mode", "rm -rf", "delete all", "drop table"]):
@@ -669,6 +968,10 @@ def fallback_heuristic_plan(task):
         return [
             {"id": 1, "task": "Inspect target state or diagnostics using domain getter tools", "status": "pending", "tier": 1, "depends_on": [], "endpoint_tier": 1, "retry_count": 0, "task_type": "ops"},
             {"id": 2, "task": "Synthesize diagnostic observations and deliver structured status report to operator", "status": "pending", "tier": 2, "depends_on": [1], "endpoint_tier": 1, "retry_count": 0, "task_type": "ops"}
+        ]
+    elif classify_task(task) == "chat":
+        return [
+            {"id": 1, "task": "Synthesize and present a direct, accurate conversational response in-session", "status": "pending", "tier": 1, "depends_on": [], "endpoint_tier": 1, "retry_count": 0, "task_type": "chat"}
         ]
     else:
         return [
@@ -1030,6 +1333,32 @@ def _dedupe_items(items: list) -> list:
     return out
 
 
+def _try_deterministic_plan(task: str) -> dict | None:
+    """Return a 0ms deterministic plan dict if the task matches a canonical fast-path, else None."""
+    if is_escalation_task(task):
+        return {"task_type": "ops", "source": "deterministic-escalation", "items": escalation_plan(task)}
+
+    if is_pr_review_task(task):
+        return {"task_type": "code", "source": "deterministic-pr-review", "items": pr_review_plan(task)}
+
+    if is_memory_recall_task(task):
+        m_items = memory_recall_plan(task)
+        m_type = m_items[0].get("task_type", "research") if m_items else "research"
+        return {"task_type": m_type, "source": "deterministic-memory-recall", "items": m_items}
+
+    active_mod = os.environ.get("LODGE_ACTIVE_MODULE", "").strip().lower()
+    if active_mod in ("poshtracker", "hunting-buddy"):
+        mod_items = validate_and_normalize_dag(_dedupe_items(fallback_heuristic_plan(task)))
+        return {"task_type": "research", "source": f"deterministic-module-{active_mod}", "items": mod_items}
+
+    explicit = extract_explicit_steps(task)
+    if explicit:
+        explicit["items"] = validate_and_normalize_dag(_dedupe_items(explicit["items"]))
+        return explicit
+
+    return None
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(1)
@@ -1049,53 +1378,58 @@ def main():
         print(json.dumps(result.get("items", [])))
         return
 
-    task = sys.argv[1].strip()
-    endpoint_url = sys.argv[2].strip() if len(sys.argv) > 2 else "http://127.0.0.1:8080"
+    # Optional mode flags for lease-free deterministic checks and deferred heuristic fallback:
+    #   --deterministic-only <task>
+    #   --no-llm [--deferred] <task>
+    args = list(sys.argv[1:])
+    deterministic_only = False
+    no_llm = False
+    deferred = False
+    while args and args[0] in ("--deterministic-only", "--no-llm", "--deferred"):
+        flag = args.pop(0)
+        if flag == "--deterministic-only":
+            deterministic_only = True
+        elif flag == "--no-llm":
+            no_llm = True
+        elif flag == "--deferred":
+            deferred = True
 
-    # Deterministic short-circuit for headless operator escalations (issue_6220e163e0ef):
-    # never consult the LLM strategist endpoint or the keyword heuristics; emit the
-    # single dispatch milestone so the run stays inside the reactor turn budget.
-    if is_escalation_task(task):
-        print(json.dumps({"task_type": "ops", "source": "deterministic-escalation", "items": escalation_plan(task)}))
+    if not args:
+        sys.exit(1)
+
+    task = args[0].strip()
+    endpoint_url = args[1].strip() if len(args) > 1 else "http://127.0.0.1:8080"
+
+    # 0ms deterministic short-circuits (never block on GPU lease or LLM endpoint)
+    det = _try_deterministic_plan(task)
+    if det is not None:
+        print(json.dumps(det))
         return
 
-    # Deterministic short-circuit for PR acceptance reviews (issue_28049ba81beb):
-    # never consult the LLM strategist or the explicit-step extractor; emit the
-    # turn-budget-safe 2-milestone plan so the run always leaves headroom for the
-    # final synthesis/VERDICT turn.
-    if is_pr_review_task(task):
-        print(json.dumps({"task_type": "code", "source": "deterministic-pr-review", "items": pr_review_plan(task)}))
+    if deterministic_only:
+        print(json.dumps({"matched": False}))
         return
 
-    if is_memory_recall_task(task):
-        m_items = memory_recall_plan(task)
-        m_type = m_items[0].get("task_type", "research") if m_items else "research"
-        print(json.dumps({"task_type": m_type, "source": "deterministic-memory-recall", "items": m_items}))
-        return
-
-    # Deterministic short-circuit for native monitored module workflows (e.g. poshtracker, hunting-buddy):
-    # emit a crisp 2-milestone DAG so parallel tool batching never stalls on intermediate step guards.
-    active_mod = os.environ.get("LODGE_ACTIVE_MODULE", "").strip().lower()
-    if active_mod in ("poshtracker", "hunting-buddy"):
-        mod_items = fallback_heuristic_plan(task)
-        mod_items = validate_and_normalize_dag(_dedupe_items(mod_items))
-        print(json.dumps({"task_type": "research", "source": f"deterministic-module-{active_mod}", "items": mod_items}))
-        return
-
-    explicit = extract_explicit_steps(task)
-    if explicit:
-        explicit["items"] = validate_and_normalize_dag(_dedupe_items(explicit["items"]))
-        print(json.dumps(explicit))
+    if no_llm:
+        items = validate_and_normalize_dag(_dedupe_items(fallback_heuristic_plan(task)))
+        task_type = items[0]["task_type"] if (items and "task_type" in items[0]) else classify_task(task)
+        src = "deferred_heuristic" if deferred else "heuristic"
+        print(json.dumps({"task_type": task_type, "source": src, "items": items}))
         return
 
     parsed = query_strategist_endpoint(task, endpoint_url)
 
     items = []
     task_type = classify_task(task)
+    is_cur = is_curiosity_task(task)
     source = "heuristic"
-    if parsed and isinstance(parsed.get("items"), list) and (len(parsed["items"]) >= 2 or (len(parsed["items"]) == 1 and parsed.get("task_type") == "chat")):
+    if parsed and _is_acceptable_llm_plan(parsed, is_cur=is_cur):
         source = "llm"
         task_type = parsed.get("task_type", task_type)
+        if is_remediation_task(task):
+            task_type = "code"
+        elif is_cur and task_type == "chat":
+            task_type = "research"
         raw_items = parsed["items"]
         for idx, item in enumerate(raw_items):
             if isinstance(item, dict):

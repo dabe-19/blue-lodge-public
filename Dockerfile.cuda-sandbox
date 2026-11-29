@@ -29,7 +29,8 @@ RUN apt-get update && apt-get install -y \
     ripgrep \
     sudo \
     && curl -fsSL https://ollama.com/download/ollama-linux-amd64.tar.zst | tar --zstd -xf - -C /usr \
-    && curl -LsSf https://astral.sh/uv/install.sh | BINDIR=/usr/local/bin sh \
+    && curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
+    && git config --system --add safe.directory '*' \
     && if [ "$BACKEND" = "vulkan" ]; then \
         sed -i 's/main/main universe/g' /etc/apt/sources.list && \
         apt-get update && \

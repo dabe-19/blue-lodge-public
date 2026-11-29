@@ -42,17 +42,16 @@ TTL_NEWS = 6 * 3600
 TTL_SCIENCE = 7 * 24 * 3600
 VALID_CATEGORIES = {"general", "news", "science", "it", "images"}
 VALID_TIME_RANGES = {"day", "week", "month", "year"}
-VALID_CALLERS = {"operator", "agent", "cron", "discord", "eval", "test"}
+VALID_CALLERS = {"operator", "agent", "cron", "discord", "eval", "test", "swarm"}
 
-# Keyless general engines (re-verified 2026-11-02).
-# - `bing` is excluded: Microsoft Bing's bot-defense silently serves random decoy SERPs
-#   (including adult/porn or unrelated cached queries) instead of HTTP 429.
-# - `zapmeta`, `qwant`, `google` are excluded from default keyless set due to permanent
-#   `Suspended: access denied` blocks on automated queries.
-# - `mojeek` and `yahoo` (plus `yahoo news` / `wikinews`) are enabled after passing live
-#   relevance, latency, and zero-poisoning verification.
-SEARXNG_GENERAL_ENGINES = "duckduckgo,startpage,mojeek,yahoo,mwmbl,marginalia,wikipedia"
-SEARXNG_NEWS_ENGINES = "duckduckgo news,startpage news,yahoo news,wikinews"
+# Keyless general engines (live-verified 2026-11-28, broad pool excluding Bing & PoW-captcha engines).
+# - `bing` / `bing news` excluded: Bing bot-defense serves decoy/adult SERPs and parser errors.
+# - `startpage`, `mojeek`, `yahoo news` are upstream-inactive in SearXNG (PoW captcha / retired);
+#   `marginalia` requires an API key; `zapmeta`, `qwant`, `google cse` return access denied.
+# - Active broad keyless pool: brave, duckduckgo, yahoo, mwmbl, yandex, seznam, boardreader,
+#   encyclosearch, wiby, wikipedia (10 engines, zero Bing).
+SEARXNG_GENERAL_ENGINES = "brave,duckduckgo,yahoo,mwmbl,yandex,seznam,boardreader,encyclosearch,wiby,wikipedia"
+SEARXNG_NEWS_ENGINES = "duckduckgo news,brave.news,wikinews,google news"
 
 UNWANTED_DOMAINS = ("pinterest.", "facebook.com", "instagram.com", "tiktok.com",
                     "aliexpress.com", "temu.com", "pornhub.", "xhamster.", "xvideos.",
@@ -158,16 +157,16 @@ def _http_json(url: str, headers: dict[str, str] | None = None, data: bytes | No
             raise
 
 
-def _http_text(url: str, timeout: float = 10.0) -> str:
-    max_retries = _int_env("SEARCH_HTTP_RETRIES", 2)
-    for attempt in range(max_retries + 1):
+def _http_text(url: str, timeout: float = 10.0, max_retries: int | None = None) -> str:
+    retries = _int_env("SEARCH_HTTP_RETRIES", 2) if max_retries is None else max(0, int(max_retries))
+    for attempt in range(retries + 1):
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)",
                                                    "Accept": "text/html"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
                 return resp.read().decode("utf-8", errors="ignore")
         except urllib.error.HTTPError as exc:
-            if exc.code in (429, 502, 503, 504) and attempt < max_retries:
+            if exc.code in (429, 502, 503, 504) and attempt < retries:
                 time.sleep(_retry_delay_from_exc(exc, attempt))
                 continue
             raise
@@ -323,7 +322,8 @@ def _report_degraded(degraded: list[dict[str, str]], recovered: set[str] | None 
             fresh.append(d)
             prev["last_emit"] = now
         prev.update({"last_seen": now, "reason": d.get("reason", ""),
-                     "count": int(prev.get("count", 0)) + 1})
+                     "count": int(prev.get("count", 0)) + 1,
+                     "consecutive": int(prev.get("consecutive", 0)) + 1})
         engines[d["engine"]] = prev
         changed = True
     if not changed:
@@ -388,17 +388,104 @@ def _health_load() -> dict[str, Any]:
         return {}
 
 
+def _health_save(state: dict[str, Any]) -> None:
+    f = _george_dir() / "state" / "search_health.json"
+    state["updated"] = time.time()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        tmp.replace(f)
+    except OSError:
+        pass
+
+
+def _provider_in_cooldown(name: str) -> str:
+    """Return cooldown reason if fallback provider (brave/ddg) is temporarily circuit-broken, else ''."""
+    if os.environ.get("SEARCH_NO_PROVIDER_COOLDOWN") == "1":
+        return ""
+    prov = (_health_load().get("providers") or {}).get(name) or {}
+    until = float(prov.get("cooldown_until") or 0.0)
+    if until > time.time():
+        return str(prov.get("reason") or "cooldown")
+    return ""
+
+
+def _provider_record_failure(name: str, reason: str, *, cooldown_sec: int, min_strikes: int = 1) -> None:
+    if os.environ.get("SEARCH_NO_PROVIDER_COOLDOWN") == "1" or cooldown_sec <= 0:
+        return
+    state = _health_load()
+    provs = state.setdefault("providers", {})
+    now = time.time()
+    cur = provs.get(name) or {}
+    # Decay strike streak if last failure was > 15m ago
+    strikes = int(cur.get("strikes") or 0) + 1 if (now - float(cur.get("last_fail") or 0.0)) < 900 else 1
+    cur.update({"last_fail": now, "reason": reason, "strikes": strikes})
+    if strikes >= max(1, int(min_strikes)):
+        cur["cooldown_until"] = now + float(cooldown_sec)
+    provs[name] = cur
+    _health_save(state)
+
+
+def _provider_record_ok(name: str) -> None:
+    state = _health_load()
+    provs = state.get("providers") or {}
+    if name in provs:
+        provs.pop(name, None)
+        state["providers"] = provs
+        _health_save(state)
+
+
 def healthy_engines(engine_csv: str) -> str:
-    """Drop engines reported unresponsive within SEARCH_ENGINE_COOLDOWN seconds (default 30 min).
-    Keeps at least two engines so a stale health file can never empty the request."""
+    """Drop SearXNG engines that failed repeatedly within SEARCH_ENGINE_COOLDOWN seconds (default 5 min).
+    Requires >= SEARCH_ENGINE_FAIL_THRESHOLD (default 2) consecutive failures so one transient timeout
+    never bans an engine, and always preserves a healthy multi-engine floor."""
     wanted = [e.strip() for e in engine_csv.split(",") if e.strip()]
-    cooldown = _int_env("SEARCH_ENGINE_COOLDOWN", 1800)
+    cooldown = _int_env("SEARCH_ENGINE_COOLDOWN", 300)
+    threshold = max(1, _int_env("SEARCH_ENGINE_FAIL_THRESHOLD", 2))
+    if cooldown <= 0:
+        return ",".join(wanted)
     state = _health_load().get("engines", {})
     now = time.time()
-    ok = [e for e in wanted if now - float(state.get(e, {}).get("last_seen", 0)) > cooldown]
-    if len(ok) < 2:
+    ok = []
+    for e in wanted:
+        info = state.get(e) or {}
+        last_seen = float(info.get("last_seen") or 0.0)
+        strikes = int(info.get("consecutive") or info.get("count") or 0)
+        if strikes >= threshold and (now - last_seen) <= cooldown:
+            continue
+        ok.append(e)
+    floor = min(4, max(2, len(wanted) // 2))
+    if len(ok) < floor:
         ok = wanted
     return ",".join(ok)
+
+
+def _resolve_searxng_engines(category: str, query: str, explicit_engines: str | None) -> str | None:
+    """Resolve `engines=` param for SearXNG.
+    - Explicit `--engines` or env override (`SEARCH_SEARXNG_ENGINES` / `SEARCH_SEARXNG_NEWS_ENGINES`) is honored & health-filtered.
+    - Otherwise, when NO engine in the default pool is in cooldown, return None (omit `engines=`) so SearXNG
+      uses its full enabled pool from configs/searxng/settings.yml with zero config drift.
+    - When >=1 engine IS in cooldown, pass the filtered list so only cooled-down engines are excluded."""
+    if explicit_engines:
+        return explicit_engines
+    if re.search(r"(?:^|\s)!\w", query):
+        return None
+    if category == "general":
+        env_ov = os.environ.get("SEARCH_SEARXNG_ENGINES", "").strip()
+        base_csv = env_ov or SEARXNG_GENERAL_ENGINES
+        filtered = healthy_engines(base_csv)
+        if env_ov or filtered != ",".join(e.strip() for e in base_csv.split(",") if e.strip()):
+            return filtered
+        return None
+    if category == "news":
+        env_ov = os.environ.get("SEARCH_SEARXNG_NEWS_ENGINES", "").strip()
+        base_csv = env_ov or SEARXNG_NEWS_ENGINES
+        filtered = healthy_engines(base_csv)
+        if env_ov or filtered != ",".join(e.strip() for e in base_csv.split(",") if e.strip()):
+            return filtered
+        return None
+    return None
 
 
 def provider_searxng(query: str, category: str, max_results: int, time_range: str | None,
@@ -406,14 +493,11 @@ def provider_searxng(query: str, category: str, max_results: int, time_range: st
     """Returns (results, degraded_engines, distinct_engine_count)."""
     base = (os.environ.get("SEARXNG_URL") or "http://127.0.0.1:8081").rstrip("/")
     if ":8081" in base or "searxng" in base:
-        _pace_provider("searxng", float(os.environ.get("SEARCH_SEARXNG_PACE_S", "0.3")))
+        _pace_provider("searxng", float(os.environ.get("SEARCH_SEARXNG_PACE_S", "1.2")))
     params: dict[str, Any] = {"q": query, "format": "json", "categories": category, "safesearch": 2}
-    if engines:
-        params["engines"] = engines
-    elif category == "general" and not re.search(r"(?:^|\s)!\w", query):
-        params["engines"] = healthy_engines(os.environ.get("SEARCH_SEARXNG_ENGINES", SEARXNG_GENERAL_ENGINES))
-    elif category == "news":
-        params["engines"] = healthy_engines(os.environ.get("SEARCH_SEARXNG_NEWS_ENGINES", SEARXNG_NEWS_ENGINES))
+    eff_engines = _resolve_searxng_engines(category, query, engines)
+    if eff_engines:
+        params["engines"] = eff_engines
     if time_range:
         params["time_range"] = time_range
     data = _http_json(f"{base}/search?{urllib.parse.urlencode(params)}",
@@ -506,7 +590,9 @@ def provider_ddg(query: str, category: str, max_results: int, time_range: str | 
     df = {"day": "d", "week": "w", "month": "m", "year": "y"}.get(time_range or "")
     if df:
         params["df"] = df
-    page = _http_text(f"{base}?{urllib.parse.urlencode(params)}")
+    ddg_timeout = float(os.environ.get("SEARCH_DDG_TIMEOUT", "4.5"))
+    ddg_retries = _int_env("SEARCH_DDG_RETRIES", 0)
+    page = _http_text(f"{base}?{urllib.parse.urlencode(params)}", timeout=ddg_timeout, max_retries=ddg_retries)
     snippets = [re.sub(r"<[^>]+>", "", s).strip() for s in _DDG_SNIP.findall(page)]
     out = []
     for n, m in enumerate(_DDG_LINK.finditer(page)):
@@ -620,8 +706,13 @@ def search(query: str, category: str = "general", max_results: int = 8, time_ran
         if name in ("brave", "serper") and not budget_allows(name):
             tried(name, "budget_exhausted")
             continue
+        cd_reason = _provider_in_cooldown(name)
+        if cd_reason:
+            tried(name, f"cooldown:{cd_reason}")
+            continue
         try:
             got = fn(q, category, max_results, time_range, excluded_hosts)
+            _provider_record_ok(name)
             if name in ("brave", "serper"):
                 budget_charge(name)
             tried(name, "ok" if got else "empty", len(got))
@@ -632,7 +723,27 @@ def search(query: str, category: str = "general", max_results: int = 8, time_ran
                     break
         except LookupError:
             tried(name, "no_key")
+        except urllib.error.HTTPError as exc:
+            if name in ("brave", "serper") and exc.code in (401, 402, 403):
+                _provider_record_failure(
+                    name, f"http_{exc.code}",
+                    cooldown_sec=_int_env("SEARCH_BRAVE_AUTH_COOLDOWN", 21600),
+                    min_strikes=1,
+                )
+            elif name == "ddg":
+                _provider_record_failure(
+                    name, f"http_{exc.code}",
+                    cooldown_sec=_int_env("SEARCH_DDG_COOLDOWN", 600),
+                    min_strikes=2,
+                )
+            tried(name, f"error: HTTPError:{exc.code}")
         except (OSError, ValueError, urllib.error.URLError) as exc:
+            if name == "ddg":
+                _provider_record_failure(
+                    name, type(exc).__name__,
+                    cooldown_sec=_int_env("SEARCH_DDG_COOLDOWN", 600),
+                    min_strikes=2,
+                )
             tried(name, f"error: {type(exc).__name__}")
 
     out.update(provider="+".join(providers) or None, results=results)
@@ -726,6 +837,66 @@ def probe_searxng_engines(query: str = "Cardano Minswap DEX liquidity protocol")
     return report
 
 
+def batch_search(
+    queries: list[str],
+    category: str = "general",
+    max_results: int = 5,
+    time_range: str | None = None,
+    engines: str | None = None,
+    caller: str | None = None,
+    use_cache: bool = True,
+    pace_s: float = 1.2,
+) -> dict[str, Any]:
+    """Run up to 8 queries sequentially with polite pacing to avoid upstream rate-limiting & burst degradation."""
+    clean_qs = [" ".join(str(q or "").split())[:400] for q in (queries or []) if str(q or "").strip()][:8]
+    max_results = max(1, min(int(max_results or 5), 10))
+    pace = max(0.0, min(5.0, float(pace_s)))
+    items: list[dict[str, Any]] = []
+    total_hits = 0
+    for idx, q in enumerate(clean_qs):
+        if idx > 0 and pace > 0 and os.environ.get("SEARCH_NO_PACE") != "1":
+            # Skip sleep if the previous query was served from cache
+            if items and not items[-1].get("cached"):
+                time.sleep(pace)
+        res = search(q, category, max_results, time_range, engines, caller, use_cache)
+        hits = res.get("results") or []
+        total_hits += len(hits)
+        items.append({
+            "query": q,
+            "provider": res.get("provider"),
+            "cached": bool(res.get("cached")),
+            "count": len(hits),
+            "degraded": res.get("degraded") or [],
+            "results": [
+                {
+                    "title": str(h.get("title") or "")[:120],
+                    "url": str(h.get("url") or ""),
+                    "content": str(h.get("content") or "").replace("\n", " ")[:200],
+                    "engine": str(h.get("engine") or h.get("provider") or ""),
+                }
+                for h in hits[:max_results]
+            ],
+        })
+    return {"ok": total_hits > 0, "query_count": len(items), "total_hits": total_hits, "batches": items}
+
+
+def format_batch_text(doc: dict[str, Any]) -> str:
+    lines: list[str] = []
+    for bi, b in enumerate(doc.get("batches") or [], 1):
+        prov = b.get("provider") or "none"
+        cached = ", cached" if b.get("cached") else ""
+        lines.append(f"== [{bi}] {b.get('query', '')} (provider={prov}{cached}, hits={b.get('count', 0)}) ==")
+        for ri, r in enumerate(b.get("results") or [], 1):
+            lines.append(f"  [{ri}] {r.get('title', '')} [{r.get('engine', '')}]")
+            lines.append(f"      {r.get('url', '')}")
+            if r.get("content"):
+                lines.append(f"      {r['content']}")
+        if not b.get("results"):
+            lines.append("  (no results)")
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Blue Lodge unified search router")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -738,6 +909,16 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--caller", default=None)
     s.add_argument("--no-cache", action="store_true")
     s.add_argument("--format", choices=["json", "text"], default="json")
+    b = sub.add_parser("batch")
+    b.add_argument("--queries-json", required=True, help="JSON array of up to 8 query strings")
+    b.add_argument("--category", default="general")
+    b.add_argument("--max-results", type=int, default=5)
+    b.add_argument("--time-range", default=None)
+    b.add_argument("--engines", default=None)
+    b.add_argument("--caller", default=None)
+    b.add_argument("--pace", type=float, default=1.2)
+    b.add_argument("--no-cache", action="store_true")
+    b.add_argument("--format", choices=["json", "text"], default="text")
     sub.add_parser("health")
     sub.add_parser("budget")
     p = sub.add_parser("probe-engines")
@@ -747,6 +928,16 @@ def main(argv: list[str] | None = None) -> int:
         res = search(a.query, a.category, a.max_results, a.time_range, a.engines, a.caller, not a.no_cache)
         print(json.dumps(res) if a.format == "json" else format_text(res))
         return 0 if res["results"] else 1
+    if a.cmd == "batch":
+        try:
+            qs = json.loads(a.queries_json)
+            if not isinstance(qs, list):
+                qs = [str(qs)]
+        except ValueError:
+            qs = [a.queries_json]
+        res = batch_search(qs, a.category, a.max_results, a.time_range, a.engines, a.caller, not a.no_cache, a.pace)
+        print(json.dumps(res) if a.format == "json" else format_batch_text(res))
+        return 0 if res["total_hits"] > 0 else 1
     if a.cmd == "health":
         try:
             print((_george_dir() / "state" / "search_health.json").read_text(encoding="utf-8"))

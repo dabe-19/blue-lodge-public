@@ -4,14 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>GEORGE // Craftsman's Workbench</title>
-  <link rel="stylesheet" href="/app.css?v=10">
-  <link rel="stylesheet" href="/css/desk.css?v=2">
+  <link rel="stylesheet" href="/app.css?v=12">
+  <link rel="stylesheet" href="/css/desk.css?v=4">
   <link rel="stylesheet" href="/css/fund.css?v=1">
-  <link rel="stylesheet" href="/css/tyler.css?v=3">
+  <link rel="stylesheet" href="/css/tyler.css?v=4">
   <link rel="stylesheet" href="/js/vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="/css/modules.css?v=8">
-  <link rel="stylesheet" href="/css/loop_studio.css?v=1">
-  <link rel="stylesheet" href="/css/transcript_console.css?v=1">
+  <link rel="stylesheet" href="/css/modules.css?v=9">
+  <link rel="stylesheet" href="/css/loop_studio.css?v=2">
+  <link rel="stylesheet" href="/css/transcript_console.css?v=5">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
   <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
@@ -275,6 +275,9 @@
 
       <!-- Fabric view: control node + compute nodes + roles + findings (js/rack.js, /api/rack) -->
       <div class="rk-fabric" id="rackFabric" aria-live="polite"></div>
+
+      <!-- Multi-Endpoint, Sovereign Swarm & Bounded-Peer FIFO Console (js/fabric.js) -->
+      <div class="fab-console" id="fabricConsole" aria-live="polite"></div>
 
       <!-- Superseded by the control-node card above; kept (hidden) because app.js still writes it. -->
       <div class="gpu-rack" id="gpuRack" hidden></div>
@@ -608,6 +611,25 @@
             <button type="button" class="save-specs-btn" id="syncDiscordBtn" style="flex:1; margin-top:0; border-color:rgba(88,101,242,0.55); color:#818cf8;">SYNC DISCORD CHANNELS &amp; USERS</button>
           </div>
           <pre id="validateSocialsOut" style="display:none; width:100%; margin-top:6px; padding:8px; font-size:11px; background:rgba(0,0,0,0.45); border:1px solid rgba(255,255,255,0.12); white-space:pre-wrap;"></pre>
+        </div>
+      </div>
+
+      <!-- Tray 4b: Model Hub, HuggingFace & LoRA Training Keys -->
+      <div class="tray-card">
+        <div class="tray-header" data-target="tray-training-keys-body">
+          <span class="tray-icon">[KEY]</span>
+          <span class="tray-title">MODEL HUB &amp; LORA TRAINING KEYS</span>
+          <span class="tray-arrow">▼</span>
+        </div>
+        <div class="tray-body" id="tray-training-keys-body">
+          <div class="spec-item-row">
+            <label title="HuggingFace Access Token stored in .george/keys.conf (mode 0600) — required for gated models (google/gemma-4-*) on Colab and private HF adapter backups">HF_TOKEN</label>
+            <input type="password" id="cfg_HF_TOKEN" placeholder="hf_... (.george/keys.conf, mode 0600)" class="tray-input" data-conf-file="keys" autocomplete="off">
+          </div>
+          <div class="spec-item-row">
+            <label title="Optional private HuggingFace repo ID for LoRA adapter backups (e.g. username/george-adapters)">HF_BACKUP_REPO</label>
+            <input type="text" id="cfg_HF_BACKUP_REPO" placeholder="username/george-adapters (optional)" class="tray-input" data-conf-file="keys">
+          </div>
         </div>
       </div>
 
@@ -1477,12 +1499,12 @@
             <div>
               <label style="font-size: 10px; color: var(--text-dim); display: block; margin-bottom: 3px;">Select Pair:</label>
               <select id="forecastAsset" class="wizard-input" style="font-size: 10px; padding: 3px 8px; width: 120px;">
+                <option value="NIGHT" selected>NIGHT / ADA</option>
                 <option value="IAG">IAG / ADA</option>
                 <option value="SNEK">SNEK / ADA</option>
                 <option value="MIN">MIN / ADA</option>
                 <option value="WMTX">WMTX / ADA</option>
                 <option value="DJED">DJED / ADA</option>
-                <option value="NIGHT">NIGHT / ADA</option>
                 <option value="USDM">USDM / ADA</option>
                 <option value="USDCX">USDCx / ADA</option>
                 <option value="HOSKY">HOSKY / ADA</option>
@@ -1497,11 +1519,11 @@
             </div>
             <div>
               <label style="font-size: 10px; color: var(--text-dim); display: block; margin-bottom: 3px;">Target Price (ADA):</label>
-              <input type="number" step="0.000001" id="forecastTargetPrice" class="wizard-input" value="0.095311" style="font-size: 10px; padding: 3px 8px; width: 110px; font-family: var(--font-mono);" />
+              <input type="number" step="0.000001" id="forecastTargetPrice" class="wizard-input" value="0.180000" style="font-size: 10px; padding: 3px 8px; width: 110px; font-family: var(--font-mono);" />
             </div>
             <div>
               <label style="font-size: 10px; color: var(--text-dim); display: block; margin-bottom: 3px;">Order Amount (Tokens):</label>
-              <input type="number" step="0.01" id="forecastAmount" class="wizard-input" value="1625.32" style="font-size: 10px; padding: 3px 8px; width: 110px; font-family: var(--font-mono);" />
+              <input type="number" step="0.01" id="forecastAmount" class="wizard-input" value="250" style="font-size: 10px; padding: 3px 8px; width: 110px; font-family: var(--font-mono);" />
             </div>
             <button type="button" class="tactile-btn" id="btnAutofillForecastTarget" style="font-size: 9px; padding: 4px 8px; border-color: rgba(168, 85, 247, 0.4); color: #c084fc;">AUTO-FILL ACTIVE TARGET</button>
             <button type="button" class="wizard-btn primary" id="btnRunForecast" style="font-size: 10px; padding: 5px 14px; background: linear-gradient(135deg, #a855f7, #6366f1); border: none; font-weight: 700;">RUN FILL FORECAST</button>
@@ -1625,16 +1647,17 @@
               <span id="deskNodeText">DOLOS MAINNET · SYNCED · &lt; 1ms</span>
             </div>
             <select id="deskAsset" class="desk-select" aria-label="Pair">
+              <option value="NIGHT" selected>NIGHT / ADA</option>
               <option value="IAG">IAG / ADA</option>
               <option value="SNEK">SNEK / ADA</option>
               <option value="MIN">MIN / ADA</option>
               <option value="WMTX">WMTX / ADA</option>
               <option value="DJED">DJED / ADA</option>
-              <option value="NIGHT">NIGHT / ADA</option>
               <option value="USDM">USDM / ADA</option>
               <option value="USDCX">USDCx / ADA</option>
               <option value="HOSKY">HOSKY / ADA</option>
             </select>
+            <button type="button" class="desk-btn sm ghost desk-default-pair-btn is-default" id="deskSetDefaultPairBtn" title="Set current pair as default ADA chart pair" aria-pressed="true">★ DEFAULT</button>
             <div class="desk-seg" id="deskTimeframe" role="group" aria-label="Timeframe">
               <button data-tf="minute" data-agg="5">5m</button>
               <button data-tf="minute" data-agg="15">15m</button>
@@ -4637,7 +4660,8 @@ docker run -d --restart=always \
               <thead><tr><th>QUANT</th><th>SIZE</th><th>FIT</th><th>GPU LAYERS</th><th>MAX CTX</th><th></th></tr></thead>
               <tbody></tbody>
             </table></div>
-            <label class="hub-check"><input type="checkbox" id="hubWithMmproj"> include vision projector (mmproj) if the repo has one</label>
+            <label class="hub-check"><input type="checkbox" id="hubWithMmproj" checked> include vision projector (mmproj) if the repo has one</label>
+            <label class="hub-check"><input type="checkbox" id="hubWithDraft" checked> include MTP / speculative draft layer if the repo has one</label>
           </div>
           <details class="hub-accounts">
             <summary class="hub-label">ACCOUNTS (gated / private repos)</summary>
@@ -4787,11 +4811,12 @@ docker run -d --restart=always \
   <script src="/js/vendor/lightweight-charts.standalone.production.js"></script>
   <script src="/js/vendor/leaflet/leaflet.js"></script>
   <script src="/js/tyler.js?v=6"></script>
-  <script src="/js/transcript_console.js?v=1"></script>
-  <script src="/app.js?v=18"></script>
-  <script src="/js/rack.js?v=1"></script>
-  <script src="/js/desk.js?v=7"></script>
-  <script src="/js/fund.js?v=2"></script>
+  <script src="/js/transcript_console.js?v=5"></script>
+  <script src="/app.js?v=20"></script>
+  <script src="/js/rack.js?v=2"></script>
+  <script src="/js/fabric.js?v=4"></script>
+  <script src="/js/desk.js?v=8"></script>
+  <script src="/js/fund.js?v=3"></script>
   <script src="/js/explorer.js?v=2"></script>
   <script src="/js/hub.js?v=8"></script>
   <script src="/js/forge.js?v=10"></script>

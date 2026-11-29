@@ -117,11 +117,13 @@ start_native() {
 
 start_k8s() {
     if [ "$dry" = 1 ]; then
-        echo "DRY-RUN: kubectl -n $K8S_NS create configmap george-inference-profile-env --from-env-file=$envfile && kubectl -n $K8S_NS rollout restart deploy/george-inference"
+        echo "DRY-RUN: kubectl -n $K8S_NS create configmap george-inference-profile-env --from-env-file=$envfile && kubectl -n $K8S_NS rollout restart deploy/george-inference && kubectl -n $K8S_NS rollout status deploy/george-inference --timeout=300s"
         return
     fi
     kubectl -n "$K8S_NS" create configmap george-inference-profile-env --from-env-file="$envfile" --dry-run=client -o yaml | kubectl apply -f - >/dev/null || die "kubectl configmap update failed"
     kubectl -n "$K8S_NS" rollout restart deploy/george-inference >/dev/null || die "kubectl rollout restart failed"
+    echo "… waiting for Kubernetes rollout of deploy/george-inference (model load can take ~45s)"
+    kubectl -n "$K8S_NS" rollout status deploy/george-inference --timeout="${HUB_K8S_ROLLOUT_WAIT:-300}s" >/dev/null || die "kubectl rollout status timed out"
 }
 
 bak=""
@@ -157,8 +159,9 @@ fi
 
 if [ "$dry" = 0 ]; then
     jq -n --arg n "$name" --arg rt "$runtime" --arg b "$backend" --arg bak "$bak" --arg pid "$pid" --argjson port "$port" \
-        --args '{name:$n, runtime:$rt, backend:$b, port:$port, endpoints_backup:$bak, pid:($pid|select(.!="")),
-                 stopped_containers:$ARGS.positional, activated_at:(now|floor)}' "${stopped[@]}" > "$STATE"
+        --args '{name:$n, runtime:$rt, backend:$b, port:$port, endpoints_backup:$bak, pid:(if $pid != "" then $pid else null end),
+                 stopped_containers:$ARGS.positional, activated_at:(now|floor)}' "${stopped[@]}" > "$STATE.tmp" \
+        && mv "$STATE.tmp" "$STATE" || die "failed to persist $STATE"
     echo "… waiting for llama-server on ${target_url} (model load can take minutes)"
     for _ in $(seq 1 "${HUB_HEALTH_WAIT:-180}"); do
         curl -fsS "${target_url}/health" >/dev/null 2>&1 && { echo "✓ $name is serving on ${target_url} (ctx $ctx)"; echo "  rollback: /models activate --rollback"; exit 0; }

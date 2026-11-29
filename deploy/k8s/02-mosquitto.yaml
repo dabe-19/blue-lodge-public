@@ -29,17 +29,31 @@ spec:
       containers:
         - name: mosquitto
           image: eclipse-mosquitto:2
+          command:
+            - "/bin/sh"
+            - "-c"
+            - "if [ -f /mosquitto/swarm/mosquitto/mosquitto.conf ]; then exec mosquitto -c /mosquitto/swarm/mosquitto/mosquitto.conf; else exec mosquitto -c /mosquitto/config/mosquitto.conf; fi"
           ports:
             - containerPort: 1883
               name: mqtt
+            - containerPort: 8883
+              hostPort: 8883
+              name: mqtts
           volumeMounts:
             - name: config
               mountPath: /mosquitto/config/mosquitto.conf
               subPath: mosquitto.conf
+            - name: swarm-certs
+              mountPath: /mosquitto/swarm
+              readOnly: true
       volumes:
         - name: config
           configMap:
             name: mosquitto-config
+        - name: swarm-certs
+          hostPath:
+            path: /home/user/projects/blue-lodge/.george/certs/swarm
+            type: DirectoryOrCreate
 ---
 apiVersion: v1
 kind: Service
@@ -53,3 +67,6 @@ spec:
     - name: mqtt
       port: 1883
       targetPort: 1883
+    - name: mqtts
+      port: 8883
+      targetPort: 8883

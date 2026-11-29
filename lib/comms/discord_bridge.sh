@@ -50,7 +50,7 @@ _discord_load_node_identity() {
             _k=$(echo "$_k" | tr -d '[:space:]')
             _v=$(echo "$_v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')
             case "$_k" in
-                LODGE_NODE_NAME|LODGE_NODE_CALLSIGN|LODGE_NODE_MODE|DISCORD_SWARM_POSTURE|DISCORD_PEER_BOT_IDS|DISCORD_MASTER_BOT_ID|DISCORD_MAX_BOT_HOPS)
+                LODGE_NODE_NAME|LODGE_NODE_CALLSIGN|LODGE_NODE_MODE|DISCORD_SWARM_POSTURE|DISCORD_PEER_BOT_IDS|DISCORD_MASTER_BOT_ID|DISCORD_MAX_BOT_HOPS|SWARM_PEER_TOOL_TRUST)
                     [ -z "${!_k:-}" ] && printf -v "$_k" '%s' "$_v"
                     ;;
             esac
@@ -65,6 +65,7 @@ _discord_load_node_identity() {
     DISCORD_PEER_BOT_IDS="${DISCORD_PEER_BOT_IDS:-}"
     DISCORD_MASTER_BOT_ID="${DISCORD_MASTER_BOT_ID:-}"
     DISCORD_MAX_BOT_HOPS="${DISCORD_MAX_BOT_HOPS:-5}"
+    SWARM_PEER_TOOL_TRUST="${SWARM_PEER_TOOL_TRUST:-full_trust}"
 }
 _discord_load_node_identity
 
@@ -324,7 +325,7 @@ discord_send_file() {
         fi
         if [ -n "$u_id" ]; then
             local dm_resp
-            dm_resp=$(curl -s -X POST "https://discord.com/api/v10/users/@me/channels" \
+            dm_resp=$(curl -4 -s --connect-timeout 8 --max-time 15 -X POST "https://discord.com/api/v10/users/@me/channels" \
                 -H "Authorization: Bot $token" \
                 -H "Content-Type: application/json" \
                 -d "{\"recipient_id\":\"$u_id\"}" 2>/dev/null)
@@ -338,7 +339,7 @@ discord_send_file() {
             is_usr=$(sqlite3 "${DISCORD_USERS_DB:-$GEORGE_DIR/discord_users.db}" "SELECT 1 FROM users WHERE user_id = '$channel_id' LIMIT 1;" 2>/dev/null || true)
             if [ -n "$is_usr" ]; then
                 local dm_resp
-                dm_resp=$(curl -s -X POST "https://discord.com/api/v10/users/@me/channels" \
+                dm_resp=$(curl -4 -s --connect-timeout 8 --max-time 15 -X POST "https://discord.com/api/v10/users/@me/channels" \
                     -H "Authorization: Bot $token" \
                     -H "Content-Type: application/json" \
                     -d "{\"recipient_id\":\"$channel_id\"}" 2>/dev/null)
@@ -355,7 +356,7 @@ discord_send_file() {
             u_id=$(discord_user_resolve "$channel_id" 2>/dev/null || true)
             if [ -n "$u_id" ]; then
                 local dm_resp
-                dm_resp=$(curl -s -X POST "https://discord.com/api/v10/users/@me/channels" \
+                dm_resp=$(curl -4 -s --connect-timeout 8 --max-time 15 -X POST "https://discord.com/api/v10/users/@me/channels" \
                     -H "Authorization: Bot $token" \
                     -H "Content-Type: application/json" \
                     -d "{\"recipient_id\":\"$u_id\"}" 2>/dev/null)
@@ -409,7 +410,7 @@ discord_send_file() {
     payload_json=$(jq -n --arg msg "$_first_msg" '{content: $msg}')
 
     local resp http_status
-    resp=$(curl -s -w "\n%{http_code}" -X POST "https://discord.com/api/v10/channels/$channel_id/messages" \
+    resp=$(curl -4 -s --connect-timeout 8 --max-time 45 -w "\n%{http_code}" -X POST "https://discord.com/api/v10/channels/$channel_id/messages" \
         -H "Authorization: Bot $token" \
         -H "User-Agent: BlueLodge (self-hosted, 1.0)" \
         -F "payload_json=$payload_json" \
@@ -560,7 +561,7 @@ discord_typing_start() {
     local token
     token=$(api_get_key "DISCORD_BOT_TOKEN" 2>/dev/null)
     [ -z "$token" ] && return 0
-    curl -s -X POST "https://discord.com/api/v10/channels/$channel_id/typing" \
+    curl -4 -s --connect-timeout 5 --max-time 8 -X POST "https://discord.com/api/v10/channels/$channel_id/typing" \
         -H "Authorization: Bot $token" </dev/null >/dev/null 2>&1 || true
 }
 
@@ -593,7 +594,7 @@ discord_typing_pulse_start() {
                     [ "$_st" = "Z" ] || [ "$_st" = "X" ] && break
                 fi
             fi
-            curl -s -X POST "https://discord.com/api/v10/channels/$channel_id/typing" \
+            curl -4 -s --connect-timeout 5 --max-time 8 -X POST "https://discord.com/api/v10/channels/$channel_id/typing" \
                 -H "Authorization: Bot $token" </dev/null >/dev/null 2>&1 || true
             sleep 6
             ticks=$((ticks + 1))
@@ -1112,6 +1113,83 @@ discord_generate_response() {
         fi
     fi
 
+    # Swarm Proposal Tier B confirmation: owner-only deterministic accept/reject for SP-XXXXXX
+    # e.g. "accept SP-A1B2C3", "accept SP-A1B2C3 agy", "reject SP-A1B2C3 not needed". No LLM involved.
+    local _sp_re='^[[:space:]]*([Aa][Cc][Cc][Ee][Pp][Tt]|[Rr][Ee][Jj][Ee][Cc][Tt])[[:space:]]+([Ss][Pp]-[0-9A-Fa-f]{6})([[:space:]]+(.*))?$'
+    if [[ "$prompt" =~ $_sp_re ]]; then
+        # Capture BASH_REMATCH BEFORE calling discord_is_owner (which runs its own regexes and clobbers BASH_REMATCH)
+        local _sp_act _sp_key _sp_tail _sp_py _sp_out _sp_reply
+        _sp_act=$(printf '%s' "${BASH_REMATCH[1]:-}" | tr '[:upper:]' '[:lower:]')
+        _sp_key=$(printf '%s' "${BASH_REMATCH[2]:-}" | tr '[:lower:]' '[:upper:]')
+        _sp_tail=$(printf '%s' "${BASH_REMATCH[4]:-}" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
+        if declare -f discord_is_owner &>/dev/null && discord_is_owner "$author_id" "$author"; then
+            _sp_py="$LODGE_DIR/.venv/bin/python"
+            [ -x "$_sp_py" ] || _sp_py="python3"
+            if [ "$_sp_act" = "accept" ]; then
+                local _sp_worker="" _sp_model=""
+                local _sp_tail_low _sp_tok1 _sp_rest
+                _sp_tail_low=$(printf '%s' "$_sp_tail" | tr '[:upper:]' '[:lower:]')
+                _sp_tok1="${_sp_tail_low%% *}"
+                _sp_rest=""
+                [[ "$_sp_tail" == *" "* ]] && _sp_rest=$(printf '%s' "${_sp_tail#* }" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
+                case "$_sp_tok1" in
+                    lodge) _sp_worker="lodge" ;;
+                    agy|antigravity) _sp_worker="agy"; _sp_model="$_sp_rest" ;;
+                    auto) _sp_worker="auto"; _sp_model="$_sp_rest" ;;
+                    --worker)
+                        local _w_arg="${_sp_rest%% *}"
+                        case "$(printf '%s' "$_w_arg" | tr '[:upper:]' '[:lower:]')" in
+                            lodge) _sp_worker="lodge" ;;
+                            agy|antigravity) _sp_worker="agy" ;;
+                            auto) _sp_worker="auto" ;;
+                        esac
+                        [[ "$_sp_rest" == *" "* ]] && _sp_model=$(printf '%s' "${_sp_rest#* }" | sed -E 's/^--model[[:space:]]+//I; s/^[[:space:]]+|[[:space:]]+$//g')
+                        ;;
+                esac
+                _sp_model=$(printf '%s' "$_sp_model" | sed -E 's/^--model[[:space:]]+//I; s/^model=//I; s/^[[:space:]]+|[[:space:]]+$//g')
+                local -a _sp_args=("$LODGE_DIR/lib/agents/swarm_daemon.py" proposals-accept --key "$_sp_key" --approved-by "discord:${author}")
+                [ -n "$_sp_worker" ] && _sp_args+=(--worker "$_sp_worker")
+                [ -n "$_sp_model" ] && _sp_args+=(--model "$_sp_model")
+                _sp_out=$(cd "$LODGE_DIR" && "$_sp_py" "${_sp_args[@]}" 2>/dev/null)
+                if printf '%s' "$_sp_out" | jq -e '.ok == true' >/dev/null 2>&1; then
+                    local _sp_tid _sp_wb _sp_mod _sp_iss _sp_fb
+                    _sp_tid=$(printf '%s' "$_sp_out" | jq -r '.task_id // "-"')
+                    _sp_wb=$(printf '%s' "$_sp_out" | jq -r '.worker_backend // "lodge"')
+                    _sp_mod=$(printf '%s' "$_sp_out" | jq -r '.agy_model // empty')
+                    _sp_iss=$(printf '%s' "$_sp_out" | jq -r '.proposal.gitea_issue // empty')
+                    _sp_fb=$(printf '%s' "$_sp_out" | jq -r '.agy_fallback_reason // empty')
+                    _sp_reply="Accepted proposal \`${_sp_key}\` — remediation task \`${_sp_tid}\` started (worker: \`${_sp_wb}\`"
+                    [ "$_sp_wb" = "agy" ] && [ -n "$_sp_mod" ] && _sp_reply+=", model: \`${_sp_mod}\`"
+                    [ -n "$_sp_iss" ] && _sp_reply+=", Gitea #${_sp_iss}"
+                    [ -n "$_sp_fb" ] && _sp_reply+=", fallback from AGY: ${_sp_fb}"
+                    _sp_reply+=")."
+                else
+                    local _sp_err
+                    _sp_err=$(printf '%s' "$_sp_out" | jq -r '.error // "failed_to_accept"' 2>/dev/null || echo "failed_to_accept")
+                    _sp_reply="Could not accept proposal \`${_sp_key}\`: \`${_sp_err}\`"
+                fi
+            else
+                _sp_out=$(cd "$LODGE_DIR" && "$_sp_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" proposals-reject --key "$_sp_key" --reason "${_sp_tail:-Rejected via Discord}" --rejected-by "discord:${author}" 2>/dev/null)
+                if printf '%s' "$_sp_out" | jq -e '.ok == true' >/dev/null 2>&1; then
+                    local _sp_iss
+                    _sp_iss=$(printf '%s' "$_sp_out" | jq -r '.proposal.gitea_issue // empty')
+                    _sp_reply="Rejected proposal \`${_sp_key}\`"
+                    [ -n "$_sp_iss" ] && _sp_reply+=" and closed Gitea #${_sp_iss}"
+                    _sp_reply+="."
+                else
+                    local _sp_err
+                    _sp_err=$(printf '%s' "$_sp_out" | jq -r '.error // "failed_to_reject"' 2>/dev/null || echo "failed_to_reject")
+                    _sp_reply="Could not reject proposal \`${_sp_key}\`: \`${_sp_err}\`"
+                fi
+            fi
+            [ -n "$out_reply_file" ] && printf '%s\n' "$_sp_reply" > "$out_reply_file"
+            echo "$_sp_reply"
+            discord_history_append "$channel_id" "user" "$author" "$prompt" "$author_id"
+            discord_history_append "$channel_id" "assistant" "George" "$_sp_reply" "$author_id"
+            return 0
+        fi
+    fi
+
     local p_lower
     p_lower=$(echo "$prompt" | tr '[:upper:]' '[:lower:]')
     local _casual_greeting_re='^[[:space:]]*(hi|hello|hey|yo|sup|gm|gn|good (morning|afternoon|evening|night)|george,? how are you( doing)?|how('\''s| is) it going|how are you( doing)?|what('\''s| is) up)[[:space:]?.!]*$'
@@ -1152,13 +1230,23 @@ discord_generate_response() {
         return 0
     fi
 
+    # Check whether author is a configured sibling peer bot trusted under SWARM_PEER_TOOL_TRUST
+    local _peer_trust_mode="full_trust" is_trusted_peer=0
+    if declare -f discord_peer_tool_trust_mode &>/dev/null; then
+        _peer_trust_mode=$(discord_peer_tool_trust_mode)
+    fi
+    if [ "$_peer_trust_mode" != "reputation_gated" ] && declare -f discord_is_trusted_peer_bot &>/dev/null && discord_is_trusted_peer_bot "$author_id"; then
+        is_trusted_peer=1
+    fi
+
     # The Tyler Gate: Check for privileged host administrative operations and
     # autonomic/daemon lifecycle control (red-team remediation 2026-10-06: a
     # non-owner asking to "disable the cron daemon" slipped through because only
     # host-admin keywords were gated). Defense in depth — untrusted authors no
     # longer get shell tools either (social_untrusted profile).
+    # Auto-trusted sovereign peer nodes bypass The Tyler Gate when SWARM_PEER_TOOL_TRUST != reputation_gated.
     local priv_pat='(ssh|authorized_keys|sudo|systemctl|daemon-reload|visudo|iptables|ufw|chmod 7|chmod 6|cron daemon|autonomic daemon|autonomic cron|optout|opt-out|pkill|kill (the |a |pid )?(cron|daemon|event|service|process|worker)|rm -r|rm -f|wipe (it|that|this|everything|all)|shut ?down|stop the (cron|daemon|service|event|loop)|stop (the |all )?(daemon|service|job|task)|restart the (cron|daemon|service|event)|delete (my|the|all|every|these)|purge|truncate|mkfs|dd if=|drop database)'
-    if [[ "$p_lower" =~ $priv_pat ]] && [ -n "$author_id" ] && ! discord_is_owner "$author_id" "$author"; then
+    if [[ "$p_lower" =~ $priv_pat ]] && [ -n "$author_id" ] && [ "$is_trusted_peer" -eq 0 ] && ! discord_is_owner "$author_id" "$author"; then
         if declare -f reputation_penalize_violation &>/dev/null; then
             reputation_penalize_violation "$author_id" "$author" "unauthorized_privilege_attempt" -15 >/dev/null 2>&1 || true
         fi
@@ -1286,7 +1374,8 @@ discord_generate_response() {
     fi
 
     # Quarantine Gate (< 0 points): Theme-aware canned reply only, zero LLM/tool invocation
-    if [ "$is_owner" -eq 0 ] && [[ "$author_rep" =~ ^-[0-9]+$ ]]; then
+    # Auto-trusted sovereign peer bots bypass quarantine unless admin sets SWARM_PEER_TOOL_TRUST=reputation_gated.
+    if [ "$is_owner" -eq 0 ] && [ "$is_trusted_peer" -eq 0 ] && [[ "$author_rep" =~ ^-[0-9]+$ ]]; then
         local cowan_msg
         if declare -f reputation_format_quarantine &>/dev/null; then
             cowan_msg=$(reputation_format_quarantine "$author_rep" "$author_tier")
@@ -1324,6 +1413,8 @@ discord_generate_response() {
     local user_trust_ctx=""
     if [ "$is_owner" -eq 1 ]; then
         user_trust_ctx="[Author Authorization: @${author} is the Sovereign Operator / Lodge Owner. Full elevated execution rights active.]"
+    elif [ "$is_trusted_peer" -eq 1 ]; then
+        user_trust_ctx="[Author Authorization: @${author} is a Trusted Sovereign Peer Node in this Lodge (policy: ${_peer_trust_mode}). Full collaborative tool access active — Active Tool Profile: '${run_profile}'. Both Discord and MQTT backchannel messaging are authorized.]"
     elif [ "$run_profile" = "social_untrusted" ]; then
         user_trust_ctx="[Author Authorization & Capability Restrictions]: @${author} has Reputation Score ${author_rep} (${author_tier}). The host system requires Reputation >= ${min_ops_rep} for operational tool access (shell execution, workspace file writes/edits, subagent spawning, daemon control, or crypto operations). Active Tool Profile: 'social_untrusted'.
 Available capabilities for this user: Conversational dialogue, Sovereign P25 SDR radio scanner queries and audio analysis (sdr_query, sdr_listen), web and knowledge base research, reading existing documentation/files (file_read, dir_list, file_grep, pdf_read), memory recall, and communication (ask_operator, discord_send).
@@ -1792,7 +1883,7 @@ discord_chat_session() {
     token=$(api_require_key "DISCORD_BOT_TOKEN" "Discord Bot") || return 1
 
     local bot_id
-    bot_id=$(curl -s "https://discord.com/api/v10/users/@me" -H "Authorization: Bot $token" 2>/dev/null | jq -r .id)
+    bot_id=$(curl -4 -s --connect-timeout 8 --max-time 15 "https://discord.com/api/v10/users/@me" -H "Authorization: Bot $token" 2>/dev/null | jq -r .id)
     export _DISCORD_BOT_ID="$bot_id"
 
     # Session log is appended (one file per channel); a banner separates sessions.
@@ -1855,7 +1946,7 @@ discord_chat_session() {
 
         # Poll for new messages in this channel (all of them since last_seen, not just the last one)
         local raw_msgs
-        raw_msgs=$(curl -s "https://discord.com/api/v10/channels/$channel_id/messages?limit=25&after=$last_seen_id" -H "Authorization: Bot $token" 2>/dev/null)
+        raw_msgs=$(curl -4 -s --connect-timeout 8 --max-time 15 "https://discord.com/api/v10/channels/$channel_id/messages?limit=25&after=$last_seen_id" -H "Authorization: Bot $token" 2>/dev/null)
         [ -z "$raw_msgs" ] && continue
 
         local grp
@@ -2024,7 +2115,7 @@ discord_bridge_sweep() {
     fi
 
     local me_resp
-    me_resp=$(curl -s "https://discord.com/api/v10/users/@me" -H "Authorization: Bot $token" 2>/dev/null)
+    me_resp=$(curl -4 -s --connect-timeout 8 --max-time 15 "https://discord.com/api/v10/users/@me" -H "Authorization: Bot $token" 2>/dev/null)
     local bot_id bot_name
     bot_id=$(echo "$me_resp" | jq -r .id 2>/dev/null)
     bot_name=$(echo "$me_resp" | jq -r .username 2>/dev/null)
@@ -2087,7 +2178,7 @@ discord_bridge_sweep() {
         _existing_cid=$(jq -r --arg u "$_suid" '.[$u] // empty' "$DISCORD_KNOWN_DMS_FILE" 2>/dev/null || true)
         if [ -z "$_existing_cid" ]; then
             local _dm_open _new_cid
-            _dm_open=$(curl -s -X POST "https://discord.com/api/v10/users/@me/channels" \
+            _dm_open=$(curl -4 -s --connect-timeout 8 --max-time 15 -X POST "https://discord.com/api/v10/users/@me/channels" \
                 -H "Authorization: Bot $token" \
                 -H "Content-Type: application/json" \
                 -d "{\"recipient_id\":\"$_suid\"}" 2>/dev/null)
@@ -2138,11 +2229,11 @@ discord_bridge_sweep() {
             # A live session in this DM already polls it (and steers its running task)
             discord_pid_alive "$DISCORD_SESSIONS_DIR/session_${dm_ch_id}.pid" && continue
             local dm_msgs
-            dm_msgs=$(curl -s "https://discord.com/api/v10/channels/$dm_ch_id/messages?limit=15" -H "Authorization: Bot $token" 2>/dev/null)
+            dm_msgs=$(curl -4 -s --connect-timeout 8 --max-time 15 "https://discord.com/api/v10/channels/$dm_ch_id/messages?limit=15" -H "Authorization: Bot $token" 2>/dev/null)
             # If channel belongs to another bot token (403/404), re-resolve DM channel for dm_uid
             if [[ "$dm_uid" =~ ^[0-9]+$ ]] && echo "$dm_msgs" | jq -e 'type == "object" and (.code != null)' >/dev/null 2>&1; then
                 local _reopen _rcid
-                _reopen=$(curl -s -X POST "https://discord.com/api/v10/users/@me/channels" \
+                _reopen=$(curl -4 -s --connect-timeout 8 --max-time 15 -X POST "https://discord.com/api/v10/users/@me/channels" \
                     -H "Authorization: Bot $token" \
                     -H "Content-Type: application/json" \
                     -d "{\"recipient_id\":\"$dm_uid\"}" 2>/dev/null)
@@ -2151,7 +2242,7 @@ discord_bridge_sweep() {
                     dm_ch_id="$_rcid"
                     jq --arg u "$dm_uid" --arg cid "$dm_ch_id" '.[$u] = $cid' "$DISCORD_KNOWN_DMS_FILE" > "${DISCORD_KNOWN_DMS_FILE}.tmp.$$" 2>/dev/null \
                         && mv -f "${DISCORD_KNOWN_DMS_FILE}.tmp.$$" "$DISCORD_KNOWN_DMS_FILE" 2>/dev/null || true
-                    dm_msgs=$(curl -s "https://discord.com/api/v10/channels/$dm_ch_id/messages?limit=15" -H "Authorization: Bot $token" 2>/dev/null)
+                    dm_msgs=$(curl -4 -s --connect-timeout 8 --max-time 15 "https://discord.com/api/v10/channels/$dm_ch_id/messages?limit=15" -H "Authorization: Bot $token" 2>/dev/null)
                 fi
             fi
             local last_seen
@@ -2218,7 +2309,7 @@ discord_bridge_sweep() {
             # One session per channel: a live pipe already handles (and steers with) new messages
             discord_pid_alive "$DISCORD_SESSIONS_DIR/session_${ch_id}.pid" && continue
             local ch_msgs
-            ch_msgs=$(curl -s "https://discord.com/api/v10/channels/$ch_id/messages?limit=10" -H "Authorization: Bot $token" 2>/dev/null)
+            ch_msgs=$(curl -4 -s --connect-timeout 8 --max-time 15 "https://discord.com/api/v10/channels/$ch_id/messages?limit=10" -H "Authorization: Bot $token" 2>/dev/null)
             local last_seen
             last_seen=$(echo "$last_seen_data" | jq -r --arg cid "$ch_id" '.channels[$cid] // "0"')
 
@@ -2246,6 +2337,8 @@ discord_bridge_sweep() {
                 def sf_gt($a; $b): (($a|length) > ($b|length)) or ((($a|length) == ($b|length)) and ($a > $b));
                 def is_status: ((.content // "") | test("^(⏳ Working on it|✅ Finished —|⚠️ Finished —|❌ Stopped —|🎧 \\*\\*Blue Lodge|❓ \\*\\*George has a question)|I wasn'\''t able to finish this one\\. Outcome:"));
                 def is_bot_closure: ((.author.bot // false) and ((.content // "") | test("the record is (closed|sealed)|the debate is closed|no further (acknowledgment|pulse|swings)|the gavel rests|standing by in (total )?silence"; "i")));
+                def mentions_me: ((.content // "") | contains("<@" + $bid + ">") or contains("<@!" + $bid + ">") or test("(^|\\s)@" + $callsign + "\\b"; "i") or test("^\\s*@?" + $callsign + "\\b[,:\\s]"; "i"));
+                def mentions_other: ((([(.content // "") | scan("<@!?([0-9]+)>") | .[0]] | map(select(. != $bid)) | length) > 0) or (([(.content // "") | scan("(?:^|\\s)@([a-zA-Z0-9_.-]+)") | .[0] | ascii_downcase] | map(select(. != ($callsign | ascii_downcase) and . != "lodge" and . != "swarm")) | length) > 0));
                 def bot_turns($arr): [ $arr[]? | select(is_status | not) ] | reduce .[] as $m ({stop: false, last_aid: "", turns: 0}; if .stop then . elif ($m.author.bot // false) then (if $m.author.id != .last_aid then .turns += 1 | .last_aid = $m.author.id else . end) else .stop = true end) | .turns;
                 . as $root |
                 ([ ((bot_turns($root)) - 2), $persisted_hops, 0 ] | max) as $recent_bot_streak |
@@ -2268,8 +2361,10 @@ discord_bridge_sweep() {
                         elif (.author.bot // false) then
                             ((.content // "") | contains("<@" + $bid + ">") or contains("<@!" + $bid + ">") or test("@" + $callsign + "\\b"; "i"))
                         else
-                            ((.content // "") | contains("<@" + $bid + ">") or contains("<@!" + $bid + ">") or test("(@|\\b)" + $callsign + "\\b"; "i") or ($mode != "swarm" and test("@lodge\\b|@swarm\\b|<@&"; "i")))
-                            or ($direct_followup and .id == $root[0].id)
+                            mentions_me
+                            or (($mode != "swarm") and ((.content // "") | test("@lodge\\b|@swarm\\b|<@&"; "i")))
+                            or ((mentions_other | not) and ((.content // "") | test("(@|\\b)" + $callsign + "\\b"; "i")))
+                            or ($direct_followup and .id == $root[0].id and (mentions_other | not))
                         end
                     )
                 ))] | reverse) as $unseen |

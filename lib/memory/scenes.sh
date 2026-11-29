@@ -20,7 +20,9 @@ scenes_db_path() {
         printf '%s' "$RECALL_DB"
         return 0
     fi
-    local _george_dir="${GEORGE_DIR:-${LODGE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/.george}}"
+    local _repo_root
+    _repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)"
+    local _george_dir="${GEORGE_DIR:-${LODGE_DIR:-$_repo_root}/.george}"
     printf '%s' "$_george_dir/recall.db"
 }
 
@@ -48,6 +50,12 @@ scene_store_init() {
     sqlite3 ":memory:" "CREATE VIRTUAL TABLE _t USING fts5(c); DROP TABLE _t;" 2>/dev/null \
         || { echo "scenes: sqlite3 FTS5 extension unavailable" >&2; return 1; }
     sqlite3 "$_db" < "$_schema" || { echo "scenes: schema application failed" >&2; return 1; }
+    # Idempotent upgrade of scenes_au trigger to avoid FTS5 rewrite amplification on link_count stamps.
+    local _trig_sql
+    _trig_sql=$(sqlite3 "$_db" "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='scenes_au';" 2>/dev/null || true)
+    if [ -n "$_trig_sql" ] && [[ "$_trig_sql" != *"UPDATE OF content, tier"* ]]; then
+        sqlite3 "$_db" "DROP TRIGGER IF EXISTS scenes_au; CREATE TRIGGER scenes_au AFTER UPDATE OF content, tier ON scenes BEGIN INSERT INTO scenes_fts(scenes_fts, rowid, content, tier) VALUES ('delete', old.scene_id, old.content, old.tier); INSERT INTO scenes_fts(rowid, content, tier) VALUES (new.scene_id, new.content, new.tier); END;" 2>/dev/null || true
+    fi
     return 0
 }
 
@@ -253,7 +261,9 @@ scene_stamp() {
 UPDATE scenes
 SET link_count = link_count + 1,
     last_linked_ts = '$_now',
-    first_linked_ts = COALESCE(first_linked_ts, '$_now')
+    first_linked_ts = COALESCE(first_linked_ts, '$_now'),
+    salience = MIN(0.95, ROUND(salience + 0.03, 4)),
+    tier = CASE WHEN tier IN ('fading','sediment') AND link_count + 1 >= 2 THEN 'vivid' ELSE tier END
 WHERE scene_id = $_scene_id;
 " 2>/dev/null
     return 0
@@ -272,7 +282,9 @@ scene_stamp_many() {
 UPDATE scenes
 SET link_count = link_count + 1,
     last_linked_ts = '$_now',
-    first_linked_ts = COALESCE(first_linked_ts, '$_now')
+    first_linked_ts = COALESCE(first_linked_ts, '$_now'),
+    salience = MIN(0.95, ROUND(salience + 0.03, 4)),
+    tier = CASE WHEN tier IN ('fading','sediment') AND link_count + 1 >= 2 THEN 'vivid' ELSE tier END
 WHERE scene_id IN (${_ids_csv});
 SELECT changes();
 " 2>/dev/null)
@@ -600,16 +612,35 @@ scene_reconcile_source() {
     local _fp_esc="${_fpath//\'/\'\'}"
     local _now; _now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+    # Mass-truncation safety guard for living journal.md: if recall.db holds >= 20
+    # journal chunks and the incoming file suddenly shrinks by >80%, refuse to
+    # wipe existing journal chunks/scenes unless SCENE_ALLOW_MASS_PRUNE=1.
+    if [ "$_source" = "journal" ] && [ "${SCENE_ALLOW_MASS_PRUNE:-0}" != "1" ]; then
+        local _existing_cnt _incoming_cnt
+        _existing_cnt=$(sqlite3 "$_db" "SELECT COUNT(*) FROM chunks WHERE source='journal';" 2>/dev/null || echo 0)
+        _incoming_cnt=$(LC_ALL=C awk -F'\t' 'NF >= 2 && length($1) > 0 && length($2) > 0 { c++ } END { print c + 0 }' "$_tsv" 2>/dev/null || echo 0)
+        if [ "${_existing_cnt:-0}" -ge 20 ] && [ "$(( _incoming_cnt * 5 ))" -lt "$_existing_cnt" ]; then
+            echo "[scenes] SAFETY BLOCK: refusing mass-prune of journal chunks (${_existing_cnt} -> ${_incoming_cnt}); set SCENE_ALLOW_MASS_PRUNE=1 to override" >&2
+            return 2
+        fi
+    fi
+
     local _sql_tmp; _sql_tmp=$(mktemp "${TMPDIR:-/tmp}/scene-recon.XXXXXX")
     {
         echo "CREATE INDEX IF NOT EXISTS idx_chunks_source_section ON chunks(source, section);"
         echo "BEGIN;"
         echo "CREATE TEMP TABLE desired(section TEXT NOT NULL, content TEXT NOT NULL);"
-        LC_ALL=C awk -F'\t' '
+        LC_ALL=C awk -F'\t' -v is_journal="$( [ "$_source" = "journal" ] && echo 1 || echo 0 )" '
         NF >= 2 && length($1) > 0 && length($2) > 0 {
             k = tolower($1)
-            if (seen[k]++) next
-            s = $1; c = $2
+            n = ++seen[k]
+            if (n > 1) {
+                if (is_journal != 1) next
+                s = $1 " (#" n ")"
+            } else {
+                s = $1
+            }
+            c = $2
             gsub(/\x27/, "\x27\x27", s)
             gsub(/\x27/, "\x27\x27", c)
             printf "INSERT INTO desired VALUES (\x27%s\x27, \x27%s\x27);\n", s, c
@@ -677,11 +708,12 @@ scene_sync() {
         local _repo; _repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)"
         local _gdir="${GEORGE_DIR:-${LODGE_DIR:-$_repo}/.george}"
         case "$_source" in
-            journal)    _fpath="${LODGE_DIR:-$_repo}/journal.md" ;;
-            george)     _fpath="${PWD}/GEORGE.md" ;;
-            user_pref)  _fpath="$_gdir/operator_notes.md" ;;
-            ref)        _fpath="${LODGE_DIR:-$_repo}/docs/RECALL_INDEX.md" ;;
-            *)          _fpath="${LODGE_DIR:-$_repo}/$_source.md" ;;
+            journal)        _fpath="${LODGE_DIR:-$_repo}/journal.md" ;;
+            george)         _fpath="${PWD}/GEORGE.md" ;;
+            operator_notes) _fpath="$_gdir/operator_notes.md" ;;
+            user_pref)      _fpath="$_gdir/operator_notes.md" ;;
+            ref)            _fpath="${LODGE_DIR:-$_repo}/docs/RECALL_INDEX.md" ;;
+            *)              _fpath="${LODGE_DIR:-$_repo}/$_source.md" ;;
         esac
     fi
     [ -f "$_fpath" ] && { :; } || { printf '%s: file missing, skipped' "$_source"; return 0; }
@@ -703,12 +735,18 @@ scene_sync() {
         _san="$_cln"
     fi
     if declare -f _recall_chunk_markdown >/dev/null 2>&1; then
-        _recall_chunk_markdown "$_san" > "$_tsv"
+        _recall_chunk_markdown "$_san" "$_source" > "$_tsv"
     else
         # Embedded fallback: identical semantics to _recall_chunk_markdown.
-        LC_ALL=C awk '
+        local _jmode=0
+        [ "$_source" = "journal" ] && _jmode=1
+        LC_ALL=C awk -v jmode="$_jmode" '
         BEGIN { section = "(preamble)"; content = "" }
         /^## / {
+            if (jmode == 1 && $0 !~ /^## ([0-9]{4}-[0-9]{2}-[0-9]{2}|Sediment)/) {
+                content = content "\n" $0
+                next
+            }
             if (content != "") {
                 gsub(/\t/, " ", content); gsub(/\n{3,}/, "\n\n", content)
                 sub(/^\n+/, "", content); sub(/\n+$/, "", content)

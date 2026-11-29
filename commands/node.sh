@@ -41,9 +41,11 @@ cmd_node() {
         status|"")
             echo "═══ Sovereign Node Identity & Swarm Posture ═══"
             echo "  Node Name:             ${LODGE_NODE_NAME:-george}"
+            echo "  Compute Class:         ${LODGE_COMPUTE_CLASS:-full_compute}  (full_compute | hybrid_edge | thin_client | standalone_endpoint)"
             echo "  Discord Callsign:      @${LODGE_NODE_CALLSIGN:-george}"
             echo "  Topology Mode:         ${LODGE_NODE_MODE:-independent}  (independent | federated | swarm)"
             echo "  Swarm Channel Posture: ${DISCORD_SWARM_POSTURE:-direct-on-mention}  (direct-on-mention | strict-subordinate)"
+            echo "  Peer Tool Trust:       ${SWARM_PEER_TOOL_TRUST:-full_trust}  (full_trust | ops_only | reputation_gated)"
             echo "  Master Bot ID:         ${DISCORD_MASTER_BOT_ID:-<unset>}"
             echo "  Trusted Peer Bot IDs:  ${DISCORD_PEER_BOT_IDS:-<none>}"
             echo "  Max Bot-to-Bot Hops:   ${DISCORD_MAX_BOT_HOPS:-5}"
@@ -71,6 +73,23 @@ cmd_node() {
                     ;;
             esac
             ;;
+        compute-class|class)
+            case "$rest" in
+                full_compute|hybrid_edge|thin_client|standalone_endpoint)
+                    _node_set_kv "LODGE_COMPUTE_CLASS" "$rest"
+                    local _py=""
+                    [ -x "$LODGE_DIR/.venv/bin/python" ] && _py="$LODGE_DIR/.venv/bin/python" || _py="python3"
+                    if [ -f "$LODGE_DIR/lib/core/endpoints_store.py" ]; then
+                        "$_py" "$LODGE_DIR/lib/core/endpoints_store.py" node-profile --json "{\"compute_class\":\"$rest\"}" >/dev/null 2>&1 || true
+                    fi
+                    ui_ok "Node compute class set to '${rest}'"
+                    ;;
+                *)
+                    ui_err "Usage: /node compute-class <full_compute|hybrid_edge|thin_client|standalone_endpoint>"
+                    return 1
+                    ;;
+            esac
+            ;;
         posture)
             case "$rest" in
                 direct-on-mention|strict-subordinate)
@@ -79,6 +98,23 @@ cmd_node() {
                     ;;
                 *)
                     ui_err "Usage: /node posture <direct-on-mention|strict-subordinate>"
+                    return 1
+                    ;;
+            esac
+            ;;
+        peer-trust|trust)
+            case "$rest" in
+                full_trust|ops_only|reputation_gated)
+                    _node_set_kv "SWARM_PEER_TOOL_TRUST" "$rest"
+                    local _py="python3"
+                    [ -x "$LODGE_DIR/.venv/bin/python" ] && _py="$LODGE_DIR/.venv/bin/python"
+                    if [ -f "$LODGE_DIR/lib/agents/swarm_protocol.py" ]; then
+                        "$_py" "$LODGE_DIR/lib/agents/swarm_protocol.py" set-peer-trust --policy "$rest" >/dev/null 2>&1 || true
+                    fi
+                    ui_ok "Peer node tool trust policy set to '${rest}' (applies to Discord & MQTT)"
+                    ;;
+                *)
+                    ui_err "Usage: /node peer-trust <full_trust|ops_only|reputation_gated>"
                     return 1
                     ;;
             esac

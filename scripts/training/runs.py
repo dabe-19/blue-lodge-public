@@ -404,10 +404,17 @@ def preflight(v):
     if v["backend"] == "local" and not conv:
         warns.append("llama.cpp convert_lora_to_gguf.py not found locally — adapters stay PEFT-only unless llama_cpp_dir is set.")
 
+    max_seq_len = int(v["hyper"].get("max_seq_len") or 8192)
     for t in v["tracks"]:
         try:
             with open(t["train_file"], encoding="utf-8") as fh:
-                first = json.loads(fh.readline() or "{}")
+                sample_lines = []
+                for _i, _ln in enumerate(fh):
+                    if _ln.strip():
+                        sample_lines.append(_ln)
+                    if len(sample_lines) >= 200:
+                        break
+            first = json.loads(sample_lines[0]) if sample_lines else {}
         except (OSError, ValueError):
             errors.append(f"track {t['name']}: training file unreadable")
             continue
@@ -415,6 +422,24 @@ def preflight(v):
             errors.append(f"track {t['name']}: DPO needs prompt/chosen/rejected rows (use forge dpo_*.jsonl)")
         if t["method"] == "sft" and {"chosen", "rejected"} <= set(first) and "messages" not in first:
             warns.append(f"track {t['name']}: looks like a preference file; did you mean method=dpo?")
+        # Pre-launch token-length sanity guard: prevent wasting Colab CU when tool-schema
+        # prompts exceed hyper.max_seq_len (avg ~3.8 chars/token including JSON tool schemas).
+        if sample_lines and max_seq_len > 0:
+            est_toks = sorted(int(len(ln) / 3.8) for ln in sample_lines)
+            over = sum(1 for tk in est_toks if tk > max_seq_len)
+            frac = over / len(est_toks)
+            med_tk = est_toks[len(est_toks) // 2]
+            p90_tk = est_toks[min(len(est_toks) - 1, int(len(est_toks) * 0.9))]
+            if frac >= 0.85:
+                errors.append(
+                    f"track {t['name']}: {over}/{len(est_toks)} ({int(frac*100)}%) rows exceed max_seq_len={max_seq_len} "
+                    f"(est. median={med_tk}, p90={p90_tk} toks) — raise hyper.max_seq_len (e.g. 8192) before provisioning."
+                )
+            elif frac >= 0.40:
+                warns.append(
+                    f"track {t['name']}: {over}/{len(est_toks)} ({int(frac*100)}%) rows may exceed max_seq_len={max_seq_len} "
+                    f"(est. median={med_tk}, p90={p90_tk} toks) and will be filtered by train_lora.py."
+                )
 
     if os.path.isdir(os.path.join(runs_dir(), v["name"])):
         errors.append(f"run {v['name']} already exists — pick a new name")
@@ -2138,6 +2163,7 @@ def merge(name):
             env["PYTHONPATH"] = os.path.join(os.path.dirname(conv), "gguf-py") + os.pathsep + env.get("PYTHONPATH", "")
         argv = [py, MERGE, "--adapters", *merge_inputs, "--output", dst, "--method", method,
                 "--target_rank", str(v["merge"]["target_rank"]),
+                "--outtype", "f16",
                 "--weights", *[f"{w:.4f}" for w in merge_weights]]
         r = subprocess.run(argv, capture_output=True, text=True, timeout=3600, stdin=subprocess.DEVNULL, check=False, env=env)
         if r.returncode != 0:
@@ -2168,16 +2194,36 @@ def _norm_model_tokens(text: str) -> set[str]:
     return {t for t in low.split() if t and t not in stop}
 
 
+def _resolve_live_model_basename(live_model_path: str) -> str:
+    """Resolve generic symlink names like /models/active/current/base.gguf to the real GGUF filename."""
+    p = (live_model_path or "").strip()
+    if not p:
+        return ""
+    cands = [p]
+    if p.startswith("/models/"):
+        cands.append(os.path.join(models_dir(), p[len("/models/"):]))
+    for cand in cands:
+        if os.path.exists(cand):
+            try:
+                real = os.path.realpath(cand)
+                if real:
+                    return os.path.basename(real)
+            except OSError:
+                pass
+    return os.path.basename(p)
+
+
 def model_matches_live(model_slug: str, live_model_path: str) -> bool:
     """Verify that the live llama-server base model matches the candidate adapter's target model_slug."""
     slug_l = (model_slug or "").lower()
-    live_l = os.path.basename(live_model_path or "").lower()
+    live_l = _resolve_live_model_basename(live_model_path).lower()
     if not slug_l or not live_l:
         return False
-    # Exact key anchors for known families so 31b never matches 26b or qwen3.8-27b
-    anchors = ("31b", "27b", "26b", "e4b", "e2b", "14b", "9b", "8b", "7b", "4b")
+    # Exact boundary anchors for known families so 31b never matches 26b and 4b never falsely matches e4b/14b
+    anchors = ("31b", "27b", "26b", "14b", "12b", "e4b", "e2b", "9b", "8b", "7b", "4b")
     for a in anchors:
-        if a in slug_l and a not in live_l:
+        pat = rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])"
+        if re.search(pat, slug_l) and not re.search(pat, live_l):
             return False
     for fam in ("gemma", "qwen", "llama", "mistral", "deepseek"):
         if fam in slug_l and fam not in live_l:
@@ -2275,23 +2321,45 @@ def resolve_baseline(model_slug: str, role: str = "core-agent") -> dict | None:
 
 
 def _restart_inference_deployment(endpoint: str, expect_lora: bool = False, timeout_s: int = 240) -> dict:
-    """Restart k3s deploy/george-inference and wait until /health is 200 (and optional LoRA loaded)."""
+    """Restart live inference (k3s deploy/george-inference OR Docker Compose george-prism-server)
+    and wait until /health is 200 (and optional LoRA loaded)."""
+    restarted_via = ""
     kubectl = shutil.which("kubectl")
-    if not kubectl:
-        raise SpecError("kubectl not found — cannot cycle deploy/george-inference for candidate benchmark")
-    r1 = subprocess.run(
-        [kubectl, "-n", "blue-lodge", "rollout", "restart", "deploy/george-inference"],
-        capture_output=True, text=True, timeout=30, check=False,
-    )
-    if r1.returncode != 0:
-        raise SpecError(f"kubectl rollout restart failed: {(r1.stderr or r1.stdout).strip()[-240:]}")
-    r2 = subprocess.run(
-        [kubectl, "-n", "blue-lodge", "rollout", "status", "deploy/george-inference", f"--timeout={timeout_s}s"],
-        capture_output=True, text=True, timeout=timeout_s + 15, check=False,
-    )
-    if r2.returncode != 0:
-        raise SpecError(f"george-inference rollout failed: {(r2.stderr or r2.stdout).strip()[-240:]}")
-    deadline = time.time() + 90
+    if kubectl:
+        r1 = subprocess.run(
+            [kubectl, "-n", "blue-lodge", "rollout", "restart", "deploy/george-inference"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        if r1.returncode == 0:
+            r2 = subprocess.run(
+                [kubectl, "-n", "blue-lodge", "rollout", "status", "deploy/george-inference", f"--timeout={timeout_s}s"],
+                capture_output=True, text=True, timeout=timeout_s + 15, check=False,
+            )
+            if r2.returncode != 0:
+                raise SpecError(f"george-inference rollout failed: {(r2.stderr or r2.stdout).strip()[-240:]}")
+            restarted_via = "kubectl"
+
+    if not restarted_via:
+        docker = shutil.which("docker")
+        container = os.environ.get("GEORGE_INFERENCE_CONTAINER", "george-prism-server")
+        if docker:
+            chk = subprocess.run(
+                [docker, "inspect", "-f", "{{.State.Status}}", container],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            if chk.returncode == 0:
+                rd = subprocess.run(
+                    [docker, "restart", container],
+                    capture_output=True, text=True, timeout=60, check=False,
+                )
+                if rd.returncode != 0:
+                    raise SpecError(f"docker restart {container} failed: {(rd.stderr or rd.stdout).strip()[-240:]}")
+                restarted_via = f"docker:{container}"
+
+    if not restarted_via:
+        raise SpecError("Neither k3s deploy/george-inference nor Docker george-prism-server is reachable to restart inference")
+
+    deadline = time.time() + min(180, max(90, timeout_s))
     base = endpoint.rstrip("/")
     while time.time() < deadline:
         try:
@@ -2299,11 +2367,12 @@ def _restart_inference_deployment(endpoint: str, expect_lora: bool = False, time
                 if resp.status == 200:
                     st = _probe_live_inference(base)
                     if not expect_lora or st.get("adapters"):
+                        st["restarted_via"] = restarted_via
                         return st
         except Exception:
             pass
         time.sleep(2)
-    raise SpecError(f"george-inference did not report healthy{' with LoRA loaded' if expect_lora else ''} within 90s")
+    raise SpecError(f"george-inference ({restarted_via}) did not report healthy{' with LoRA loaded' if expect_lora else ''} in time")
 
 
 def format_benchmark_discord_card(run_name: str, verdict: dict) -> str:
@@ -2593,13 +2662,25 @@ def approve_candidate(name: str, approver: str = "operator", apply_live: bool = 
     _write_json(os.path.join(rd, "run.json"), meta)
     _write_text(os.path.join(rd, "state"), "promoted\n")
 
-    # Best-effort reload of live george-inference when the active base model matches this adapter
+    # Best-effort reload of live inference (k3s OR Docker Compose) when active base matches this adapter.
+    # Also sync active/current/champion.gguf (relative symlink) for core-agent promotions so Docker Compose
+    # picks up the promoted release seamlessly on restart.
     reloaded = False
-    if apply_live and shutil.which("kubectl"):
+    champion_synced = False
+    if apply_live:
         try:
             ep = _default_inference_endpoint()
             live = _probe_live_inference(ep)
             if live.get("reachable") and model_matches_live(v["model_slug"], live.get("model_path", "")):
+                if v.get("role", "core-agent") == "core-agent":
+                    cur_dir = os.path.join(models_dir(), "active", "current")
+                    champ_link = os.path.join(cur_dir, "champion.gguf")
+                    if os.path.isdir(cur_dir):
+                        rel_target = os.path.relpath(active_link, cur_dir)
+                        if os.path.lexists(champ_link):
+                            os.unlink(champ_link)
+                        os.symlink(rel_target, champ_link)
+                        champion_synced = True
                 _restart_inference_deployment(ep, expect_lora=True)
                 reloaded = True
         except Exception:
@@ -2608,6 +2689,7 @@ def approve_candidate(name: str, approver: str = "operator", apply_live: bool = 
     return {
         "status": "ok", "name": name, "version": entry["version"],
         "active_path": active_link, "release_path": rel_path,
+        "champion_synced": champion_synced,
         "baseline_advanced": baseline_advanced, "inference_reloaded": reloaded,
     }
 
@@ -2679,7 +2761,7 @@ def rollback_candidate(name: str, apply_live: bool = True) -> dict:
     _write_text(os.path.join(rd, "state"), "staged_tier_b\n")
 
     reloaded = False
-    if apply_live and shutil.which("kubectl"):
+    if apply_live:
         try:
             ep = _default_inference_endpoint()
             live = _probe_live_inference(ep)

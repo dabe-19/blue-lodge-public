@@ -197,7 +197,7 @@ def export_runs(since: str | None = None) -> dict[str, Any]:
 
 # ── dataset forge (scripts/training/forge.py) ──────────────────────────────────
 
-FORGE_FOCUS_RE = re.compile(r"^(mix|[a-z][a-z-]{2,30})(,[a-z][a-z-]{2,30}){0,7}$")
+FORGE_FOCUS_RE = re.compile(r"^(mix|[a-z][a-z0-9-]{2,30})(,[a-z][a-z0-9-]{2,30}){0,7}$")
 
 
 def _forge(argv_tail: list[str], timeout: int) -> dict[str, Any]:
@@ -240,6 +240,8 @@ def forge_build(cfg: dict[str, Any]) -> dict[str, Any]:
         argv.append("--drop-reasoning")
     if cfg.get("include_curricula"):
         argv.append("--include-curricula")
+    if cfg.get("include_journal"):
+        argv.append("--include-journal")
     if cfg.get("augment_llm"):
         argv += ["--augment-llm", "--max-llm-calls", str(_num(cfg.get("max_llm_calls", 100), int, 1, 2000,
                                                                   "max_llm_calls"))]

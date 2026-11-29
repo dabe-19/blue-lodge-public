@@ -1725,6 +1725,14 @@
             }
           }
 
+          // If swarm_mesh, update hierarchical dual-ring & task monitor in place (pure DOM)
+          if (activeTask.type === 'swarm_mesh') {
+            const swPanel = autonomicExpandedStage.querySelector('.swarm-mesh-panel');
+            if (swPanel && typeof window.renderSwarmMeshPanel === 'function') {
+              window.renderSwarmMeshPanel(swPanel, activeTask);
+            }
+          }
+
           // Never wipe full trajectory with 5-line tail! Only fill if placeholder remains
           const stream = autonomicExpandedStage.querySelector('.expanded-log-stream');
           if (stream && stream.dataset.renderedPlaceholder === 'true') {
@@ -1763,7 +1771,7 @@
 
           // Periodic refresh of trajectory ONLY when SSE EventSource is not actively connected
           const sseActive = !!(window._autonomicEventSource && window._autonomicEventSource.readyState === 1);
-          if (stream && (!sseActive || activeTask.type === 'sys_cron' || activeTask.type === 'usr_cron' || activeTask.type === 'event_bus' || activeTask.type === 'training' || activeTask.type === 'colab_fleet')) {
+          if (stream && (!sseActive || activeTask.type === 'sys_cron' || activeTask.type === 'usr_cron' || activeTask.type === 'event_bus' || activeTask.type === 'swarm_mesh' || activeTask.type === 'training' || activeTask.type === 'colab_fleet')) {
             const nowMs = Date.now();
             if (!stream._lastPollTime || nowMs - stream._lastPollTime > 4000) {
               stream._lastPollTime = nowMs;
@@ -1881,6 +1889,7 @@
               </div>
             </div>
           ` : ''}
+          ${activeTask.type === 'swarm_mesh' ? `<div class="swarm-mesh-panel"></div>` : ''}
           ${activeTask.type === 'event_bus' ? `
             <div class="event-bus-card-toolbar" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; padding:6px 10px; background:rgba(0,240,255,0.06); border:1px solid rgba(0,240,255,0.25); border-radius:4px;">
               <div style="display:flex; align-items:center; gap:8px;">
@@ -1973,18 +1982,20 @@
             <button class="stream-jump-btn" type="button" title="Jump to newest log">▼ Latest Logs</button>
           </div>
           <div class="expanded-controls">
-            ${activeTask.type === 'sys_cron' || activeTask.type === 'usr_cron' || activeTask.type === 'event_bus' || activeTask.type === 'training' || activeTask.type === 'colab_fleet' ? `
+            ${activeTask.type === 'sys_cron' || activeTask.type === 'usr_cron' || activeTask.type === 'event_bus' || activeTask.type === 'swarm_mesh' || activeTask.type === 'training' || activeTask.type === 'colab_fleet' ? `
               <div class="expanded-steer-group" style="font-size: 11px; color: var(--text-muted); align-items: center;">
-                <span>${activeTask.type === 'training' ? 'Sovereign Training Forge (' + escapeHtml(String(activeTask.training_run || activeTask.id)) + ') · Live Provisioning, Loss & DPO Telemetry' : (activeTask.type === 'colab_fleet' ? 'Google Colab GPU Fleet Monitor · Active & Stale VM Burn Guard' : (activeTask.type === 'event_bus' ? 'Reactive Event Bus Daemon (PID ' + escapeHtml(String(activeTask.pid || 'Active')) + ') · Non-blocking FIFO IPC' : (activeTask.type === 'sys_cron' ? 'SYS Cron Daemon' : 'USR Cron Sentinels') + ' (PID ' + escapeHtml(String(activeTask.pid || 'Active')) + ') · Continuous Background Sweeps'))}</span>
+                <span>${activeTask.type === 'training' ? 'Sovereign Training Forge (' + escapeHtml(String(activeTask.training_run || activeTask.id)) + ') · Live Provisioning, Loss & DPO Telemetry' : (activeTask.type === 'colab_fleet' ? 'Google Colab GPU Fleet Monitor · Active & Stale VM Burn Guard' : (activeTask.type === 'swarm_mesh' ? 'Dual-Ring mTLS Swarm Mesh (PID ' + escapeHtml(String(activeTask.pid || 'Stopped')) + ') · Hierarchical Ring & FIFO Task Monitor' : (activeTask.type === 'event_bus' ? 'Reactive Event Bus Daemon (PID ' + escapeHtml(String(activeTask.pid || 'Active')) + ') · Non-blocking FIFO IPC' : (activeTask.type === 'sys_cron' ? 'SYS Cron Daemon' : 'USR Cron Sentinels') + ' (PID ' + escapeHtml(String(activeTask.pid || 'Active')) + ') · Continuous Background Sweeps')))}</span>
               </div>
               <div class="action-buttons">
                 ${activeTask.type === 'training' || activeTask.type === 'colab_fleet' ? `
                   <button class="tactile-btn accent forge-open-stream-btn" style="padding: 4px 10px; font-size: 11px;" title="Open live stream, loss curves & GPU fleet in Training Forge">OPEN IN FORGE LIVE STREAM ↗</button>
+                ` : (activeTask.type === 'swarm_mesh' ? `
+                  <button class="tactile-btn accent swarm-mesh-open-fabric-btn" style="padding: 4px 10px; font-size: 11px;" title="Open Fabric & Swarm Console">OPEN FABRIC CONSOLE ↗</button>
                 ` : (activeTask.type === 'event_bus' ? `
                   <button class="tactile-btn accent event-bus-restart-btn" style="padding: 4px 10px; font-size: 11px;" title="Restart George's Reactive Event Bus daemon">RESTART DAEMON</button>
                 ` : `
                   <button class="tactile-btn accent cron-restart-btn" style="padding: 4px 10px; font-size: 11px;" title="Restart George's background cron daemon">RESTART DAEMON</button>
-                `)}
+                `))}
                 <button class="tactile-btn mini-collapse-btn">CLOSE</button>
               </div>
             ` : `
@@ -2010,6 +2021,23 @@
             `}
           </div>
         `;
+
+        if (activeTask.type === 'swarm_mesh') {
+          const swPanel = autonomicExpandedStage.querySelector('.swarm-mesh-panel');
+          if (swPanel && typeof window.renderSwarmMeshPanel === 'function') {
+            window.renderSwarmMeshPanel(swPanel, activeTask);
+          }
+          const openFabBtn = autonomicExpandedStage.querySelector('.swarm-mesh-open-fabric-btn');
+          if (openFabBtn) {
+            openFabBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const fabTab = document.querySelector('.drawer-tab-btn[data-pane="fabric"]');
+              const drawer = document.getElementById('toolCribDrawer');
+              if (drawer) drawer.classList.add('open');
+              if (fabTab) fabTab.click();
+            });
+          }
+        }
 
         const stream = autonomicExpandedStage.querySelector('.expanded-log-stream');
         const jumpBtn = autonomicExpandedStage.querySelector('.stream-jump-btn');
@@ -2868,9 +2896,25 @@
           const btn = document.createElement('button');
           btn.className = 'mini-action';
           btn.textContent = 'VIEW REPLY';
-          btn.addEventListener('click', () => {
+          btn.addEventListener('click', async () => {
+            const relPath = '.george/runs/' + encodeURIComponent(r.session_id) + '/final_reply.md';
+            if (window.LodgeTranscriptConsole && typeof window.LodgeTranscriptConsole.openReaderModal === 'function') {
+              try {
+                const fr = await fetch(`/api/files/read?path=${encodeURIComponent(relPath)}`);
+                if (fr.ok) {
+                  const fd = await fr.json();
+                  window.LodgeTranscriptConsole.openReaderModal(
+                    String(r.goal || r.session_id || 'Final Reply'),
+                    fd.content || '',
+                    { subtitle: `${r.type || 'run'} · ${outcome} · ${started}`, vimPath: relPath }
+                  );
+                  toolCribDrawer.classList.remove('open');
+                  return;
+                }
+              } catch (_) {}
+            }
             if (window.openScriptInWorkbench) {
-              window.openScriptInWorkbench('.george/runs/' + encodeURIComponent(r.session_id) + '/final_reply.md');
+              window.openScriptInWorkbench(relPath);
               toolCribDrawer.classList.remove('open');
             }
           });
@@ -2879,9 +2923,25 @@
         const trace = document.createElement('button');
         trace.className = 'mini-action';
         trace.textContent = 'TRAJECTORY';
-        trace.addEventListener('click', () => {
+        trace.addEventListener('click', async () => {
+          const relPath = '.george/workspaces/' + encodeURIComponent(r.session_id) + '/trajectory.log';
+          if (window.LodgeTranscriptConsole && typeof window.LodgeTranscriptConsole.openReaderModal === 'function') {
+            try {
+              const fr = await fetch(`/api/files/read?path=${encodeURIComponent(relPath)}`);
+              if (fr.ok) {
+                const fd = await fr.json();
+                window.LodgeTranscriptConsole.openReaderModal(
+                  String(r.goal || r.session_id || 'Run Trajectory'),
+                  fd.content || '',
+                  { subtitle: `Trajectory · ${r.session_id} · ${started}`, vimPath: relPath }
+                );
+                toolCribDrawer.classList.remove('open');
+                return;
+              }
+            } catch (_) {}
+          }
           if (window.openScriptInWorkbench) {
-            window.openScriptInWorkbench('.george/workspaces/' + encodeURIComponent(r.session_id) + '/trajectory.log');
+            window.openScriptInWorkbench(relPath);
             toolCribDrawer.classList.remove('open');
           }
         });
@@ -2916,12 +2976,35 @@
             <div class="item-title">${escapeHtml(item.name)}</div>
             <div class="item-meta">${Math.round(item.size_bytes / 1024)} KB</div>
             <div class="item-actions">
+              <button class="mini-action read-btn">READ</button>
               <button class="mini-action ask-btn">ASK GEORGE</button>
               <button class="mini-action vim-btn">OPEN IN VIM</button>
               <button class="mini-action resume-btn">RESUME TASK</button>
               <button class="mini-action danger delete-btn">PRUNE</button>
             </div>
           `;
+          card.querySelector('.read-btn').addEventListener('click', async () => {
+            const relPath = '.george/transcripts/' + item.name;
+            if (window.LodgeTranscriptConsole && typeof window.LodgeTranscriptConsole.openReaderModal === 'function') {
+              try {
+                const trResp = await fetch(`/api/transcripts/${encodeURIComponent(item.name)}`);
+                if (trResp.ok) {
+                  const content = await trResp.text();
+                  window.LodgeTranscriptConsole.openReaderModal(
+                    item.name,
+                    content,
+                    { subtitle: `Archived Transcript · ${Math.round(item.size_bytes / 1024)} KB`, vimPath: relPath }
+                  );
+                  toolCribDrawer.classList.remove('open');
+                  return;
+                }
+              } catch (_) {}
+            }
+            if (window.openScriptInWorkbench) {
+              window.openScriptInWorkbench(relPath);
+              toolCribDrawer.classList.remove('open');
+            }
+          });
           card.querySelector('.ask-btn').addEventListener('click', () => {
             promptInput.value = `/recall ${item.name} Summarize key milestones and findings from this task.`;
             toolCribDrawer.classList.remove('open');
@@ -3645,7 +3728,7 @@
       const provider = document.getElementById('newNodeProvider').value;
       const feedback = document.getElementById('nodeTestFeedback');
       feedback.className = 'node-probe-result';
-      feedback.innerHTML = '<span style="color: var(--text-muted);">Probing HTTP endpoints (/props, /tags, /v1/models)...</span>';
+      feedback.textContent = 'Probing HTTP endpoints (/props, /tags, /v1/models)...';
 
       try {
         const resp = await fetch('/api/node/probe', {
@@ -3690,7 +3773,7 @@
           const ftypeStr = detectedFtype ? ` · ${detectedFtype}` : '';
 
           details = ` [n_ctx: ${ctxStr}, temp: ${tempStr}, top_p: ${topPStr}${ftypeStr}]`;
-          feedback.innerHTML = `<strong>[ONLINE] [${escapeHtml(d.provider)}]</strong>: Endpoint responding nominally${escapeHtml(details)}`;
+          feedback.textContent = `[ONLINE] [${d.provider}]: Endpoint responding nominally${details}`;
 
           if (detectedCtx && detectedCtx >= 1024) {
             const ctxInput = document.getElementById('newNodeContext');
@@ -3709,11 +3792,11 @@
           }
         } else {
           feedback.className = 'node-probe-result offline';
-          feedback.innerHTML = `<strong>[OFFLINE] Unreachable</strong>: ${escapeHtml(d.message)}`;
+          feedback.textContent = `[OFFLINE] Unreachable: ${d.message || ''}`;
         }
       } catch (e) {
         feedback.className = 'node-probe-result offline';
-        feedback.innerHTML = `<strong>[ERROR] Network error</strong>: ${escapeHtml(e.message)}`;
+        feedback.textContent = `[ERROR] Network error: ${e.message}`;
       }
     });
   }
@@ -3927,7 +4010,10 @@
       const dispatchBtn = document.getElementById('dispatchSshBtn');
 
       if (!modelName) {
-        alert('Please enter a model name or HuggingFace repo identifier');
+        if (code) {
+          if (box) box.style.display = 'block';
+          code.textContent = 'Please enter a model name or HuggingFace repo identifier';
+        }
         return;
       }
 
@@ -3950,7 +4036,10 @@
           }
         }
       } catch (e) {
-        alert('Failed to stage pull command: ' + e.message);
+        if (code) {
+          if (box) box.style.display = 'block';
+          code.textContent = 'Failed to stage pull command: ' + e.message;
+        }
       }
     });
   }
@@ -4014,7 +4103,8 @@
       const enabled = document.getElementById('newNodeEnabled').checked;
 
       if (!url) {
-        alert('Please specify a valid Target Endpoint URL');
+        const fb = document.getElementById('nodeTestFeedback');
+        if (fb) { fb.className = 'node-probe-result offline'; fb.textContent = 'Please specify a valid Target Endpoint URL'; }
         return;
       }
 
@@ -4052,7 +4142,8 @@
           saveNodeBtn.disabled = false;
         }
       } catch (err) {
-        alert('Failed to save node: ' + err.message);
+        const fb = document.getElementById('nodeTestFeedback');
+        if (fb) { fb.className = 'node-probe-result offline'; fb.textContent = 'Failed to save node: ' + err.message; }
         saveNodeBtn.textContent = 'DOCK NODE';
         saveNodeBtn.disabled = false;
       }
@@ -4722,6 +4813,182 @@
       loadCronJobs();
     });
   }
+
+  // --- Swarm Mesh Daemon Controls & Pure-DOM Hierarchical Ring/Task Renderer ---
+  window.swarmDaemonAction = async function(action) {
+    try {
+      await fetch('/api/swarm/daemon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+    } catch (e) {}
+    try {
+      const tasksResp = await fetch('/api/tasks');
+      if (tasksResp.ok) renderAutonomicTaskBay(await tasksResp.json());
+    } catch (e) {}
+  };
+
+  window.renderSwarmMeshPanel = function(mount, activeTask) {
+    if (!mount || !activeTask) return;
+    while (mount.firstChild) mount.removeChild(mount.firstChild);
+    const sm = activeTask.swarm_mesh || {};
+    const own = sm.own_ring || {};
+    const members = own.members || [];
+    const mems = sm.memberships || [];
+    const tasks = sm.tasks || [];
+
+    const mk = (tag, cls, txt) => {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (txt !== undefined && txt !== null) n.textContent = String(txt);
+      return n;
+    };
+    const mkBtn = (label, cls, fn) => {
+      const b = mk('button', 'tactile-btn ' + (cls || ''), label);
+      b.type = 'button';
+      b.style.padding = '2px 8px';
+      b.style.fontSize = '9px';
+      b.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+      return b;
+    };
+
+    // 1. Daemon status toolbar
+    const bar = mk('div', 'swarm-mesh-toolbar');
+    const left = mk('div', 'swarm-mesh-toolbar-left');
+    left.appendChild(mk('span', 'swarm-mesh-dot' + (activeTask.pid_alive ? '' : ' stopped')));
+    left.appendChild(mk('span', 'swarm-mesh-chip ' + (activeTask.pid_alive ? 'ok' : 'warn'),
+      activeTask.pid_alive ? `DAEMON: ACTIVE (PID ${activeTask.pid || '?'})` : 'DAEMON: STOPPED'));
+    left.appendChild(mk('span', 'swarm-mesh-chip ' + (sm.ca_active ? 'ok' : ''), sm.ca_active ? 'CA: ACTIVE' : 'CA: UNINIT'));
+    left.appendChild(mk('span', 'swarm-mesh-chip accent', `HLC OFFSET: ${sm.hlc_offset_ms || 0}ms`));
+    bar.appendChild(left);
+
+    const right = mk('div', 'swarm-mesh-toolbar-right');
+    if (!activeTask.pid_alive) {
+      right.appendChild(mkBtn('START DAEMON', 'accent', () => window.swarmDaemonAction('start')));
+    } else {
+      right.appendChild(mkBtn('RESTART', '', () => window.swarmDaemonAction('restart')));
+      right.appendChild(mkBtn('STOP', 'danger', () => window.swarmDaemonAction('stop')));
+    }
+    bar.appendChild(right);
+    mount.appendChild(bar);
+
+    // 2. Hierarchical Dual-Ring -> Member Tree
+    const tree = mk('div', 'swarm-mesh-tree');
+
+    // Branch A: Own Master Ring
+    const ownBranch = mk('div', 'swarm-ring-branch');
+    const ownHead = mk('div', 'swarm-ring-branch-head');
+    ownHead.appendChild(mk('span', '',
+      own.ring_id
+        ? `◈ OWN MASTER RING · ${own.slug || 'ring'} (${own.ring_id}) · ${(own.tls_mode || 'none').toUpperCase()}`
+        : '◈ OWN MASTER RING (unconfigured — host in Fabric Console)'));
+    if (own.broker_url) ownHead.appendChild(mk('span', 'swarm-mesh-chip', own.broker_url));
+    ownBranch.appendChild(ownHead);
+
+    const mGrid = mk('div', 'swarm-member-grid');
+    members.forEach((m) => {
+      const mTasks = m.active_tasks || [];
+      const card = mk('div', 'swarm-member-card' + (m.rank === 1 ? ' master' : '') + (mTasks.length ? ' busy' : ''));
+      const mh = mk('div', 'swarm-member-head');
+      const nameWrap = mk('span', 'swarm-member-name');
+      const dotCls = m.state === 'standby' ? ' standby' : (m.state === 'offline' || m.state === 'left' ? ' stopped' : '');
+      nameWrap.appendChild(mk('span', 'swarm-mesh-dot' + dotCls));
+      nameWrap.appendChild(document.createTextNode(` #${m.rank} ${m.node_id}${m.pinned ? ' ★' : ''}`));
+      mh.appendChild(nameWrap);
+      mh.appendChild(mk('span', 'swarm-mesh-chip ' + (m.rank === 1 ? 'ok' : 'accent'),
+        m.rank === 1 ? 'MASTER' : String(m.compute_class || 'peer').toUpperCase()));
+      card.appendChild(mh);
+
+      const metaParts = [];
+      if (m.addr) metaParts.push(m.addr);
+      if (m.rank > 1 && m.ewma_rtt_ms != null) metaParts.push(`RTT ${m.ewma_rtt_ms}ms`);
+      if (m.rank > 1 && m.composite_score != null) metaParts.push(`score ${m.composite_score}`);
+      card.appendChild(mk('div', 'swarm-member-meta', metaParts.join(' · ') || 'local master'));
+
+      const ct = m.compute_telemetry || {};
+      const ctParts = [];
+      if (ct.gpu_summary) ctParts.push(ct.gpu_summary);
+      else if (ct.cpu_cores) ctParts.push(`${ct.cpu_cores}c CPU`);
+      if (ct.ram_gb) ctParts.push(`${ct.ram_gb}GB RAM`);
+      if (ct.active_model) ctParts.push(ct.active_model);
+      const tps = ct.tok_per_sec != null ? ct.tok_per_sec : ct.estimated_tok_per_sec;
+      if (tps != null && Number(tps) > 0) {
+        const prefix = ct.tok_per_sec != null ? '' : '~';
+        ctParts.push(`${prefix}${tps} tok/s${ct.speed_tier ? ' (' + ct.speed_tier + ')' : ''}`);
+      }
+      if (ctParts.length) {
+        card.appendChild(mk('div', 'swarm-member-meta', '⚡ ' + ctParts.join(' · ')));
+      }
+
+      if (mTasks.length) {
+        const tBox = mk('div', 'swarm-member-tasks');
+        mTasks.forEach((t) => {
+          const isQ = String(t.state || '').startsWith('QUEUED');
+          const isH = t.relationship === 'local_human' || Number(t.priority) >= 90;
+          const pStr = (t.raw_priority != null && t.raw_priority !== t.priority) ? `${t.raw_priority}->${t.priority}` : String(t.priority ?? 0);
+          const ttlStr = t.ttl_remaining_sec ? ` · ${t.ttl_remaining_sec}s` : '';
+          tBox.appendChild(mk('div', 'swarm-task-pill' + (isH ? ' human' : isQ ? ' queued' : ''),
+            `${isQ ? '⏳' : '▶'} ${t.task_id} · p=${pStr} [${t.relationship || 'local'}]${ttlStr}`));
+        });
+        card.appendChild(tBox);
+      } else {
+        card.appendChild(mk('div', 'swarm-member-meta', 'idle · no active inference lease'));
+      }
+      mGrid.appendChild(card);
+    });
+    ownBranch.appendChild(mGrid);
+    tree.appendChild(ownBranch);
+
+    // Branch B: Foreign Ring Memberships (K=8)
+    const forBranch = mk('div', 'swarm-ring-branch');
+    const forHead = mk('div', 'swarm-ring-branch-head');
+    forHead.appendChild(mk('span', '', `◇ FOREIGN RING MEMBERSHIPS (${mems.length} / ${sm.memberships_max || 8})`));
+    forBranch.appendChild(forHead);
+    if (!mems.length) {
+      forBranch.appendChild(mk('div', 'swarm-member-meta', 'Not joined to any foreign rings yet. Paste an invite token in Fabric Console → JOIN / ENROLL.'));
+    } else {
+      const fGrid = mk('div', 'swarm-member-grid');
+      mems.forEach((fm) => {
+        const fc = mk('div', 'swarm-member-card');
+        const fh = mk('div', 'swarm-member-head');
+        fh.appendChild(mk('span', 'swarm-member-name', `${fm.slug || fm.ring_id} (${fm.ring_id})`));
+        fh.appendChild(mk('span', 'swarm-mesh-chip accent', `MY RANK #${fm.assigned_rank || 2}`));
+        fc.appendChild(fh);
+        fc.appendChild(mk('div', 'swarm-member-meta', `master=${fm.master_node || '?'} · ${(fm.tls_mode || 'none').toUpperCase()} · ${fm.broker_url || ''}`));
+        fGrid.appendChild(fc);
+      });
+      forBranch.appendChild(fGrid);
+    }
+    tree.appendChild(forBranch);
+    mount.appendChild(tree);
+
+    // 3. Unified Distributed Swarm Tasks & FIFO Queue Panel
+    const tList = mk('div', 'swarm-tasks-list');
+    const tHead = mk('div', 'swarm-ring-branch-head');
+    tHead.appendChild(mk('span', '', `⑂ ACTIVE & QUEUED SWARM TASKS (${tasks.length})`));
+    tHead.appendChild(mk('span', 'swarm-member-meta', 'Local Human >=90 · Local 1.0x (cap 89) · Sub 0.75x (cap 79) · Foreign 0.60x (cap 69)'));
+    tList.appendChild(tHead);
+    if (!tasks.length) {
+      tList.appendChild(mk('div', 'swarm-member-meta', 'No active or queued distributed inference tasks across the mesh.'));
+    } else {
+      tasks.forEach((t) => {
+        const row = mk('div', 'swarm-task-row');
+        const rel = t.relationship || 'local_lodge';
+        const badgeCls = rel === 'local_human' ? 'human' : (rel === 'subordinate' ? 'accent' : (rel === 'foreign' ? 'warn' : 'ok'));
+        const leftTxt = `${t.state || 'ACTIVE'} · ${t.node_id} → ${t.endpoint_id || 'slot'} · ${t.task_id}`;
+        row.appendChild(mk('span', '', leftTxt));
+        const rChips = mk('span', 'swarm-mesh-toolbar-right');
+        const pStr = (t.raw_priority != null && t.raw_priority !== t.priority) ? `${t.raw_priority}→${t.priority}` : String(t.priority ?? 0);
+        rChips.appendChild(mk('span', 'swarm-mesh-chip ' + badgeCls, `${rel.toUpperCase()} p=${pStr}`));
+        if (t.ring_id) rChips.appendChild(mk('span', 'swarm-mesh-chip', `ring:${t.ring_id}`));
+        if (t.ttl_remaining_sec) rChips.appendChild(mk('span', 'swarm-mesh-chip', `ttl ${t.ttl_remaining_sec}s`));
+        row.appendChild(rChips);
+        tList.appendChild(row);
+      });
+    }
+    mount.appendChild(tList);
+  };
 
   // --- Event Bus Daemon Switch & Status Controls ---
   window.startEventBusDaemon = async function() {
@@ -9977,7 +10244,15 @@ done
     }
     const selForecastAsset = document.getElementById('forecastAsset');
     if (selForecastAsset) {
+      selForecastAsset.value = getDefaultAdaPair();
       selForecastAsset.addEventListener('change', () => autofillForecastActiveTarget());
+      window.addEventListener('lodge:default-pair-changed', (ev) => {
+        const nextAsset = ev?.detail?.asset;
+        if (nextAsset && Array.from(selForecastAsset.options).some((o) => o.value === nextAsset)) {
+          selForecastAsset.value = nextAsset;
+          autofillForecastActiveTarget();
+        }
+      });
     }
 
     loadCardanoArbitrageData();
@@ -10213,9 +10488,18 @@ done
     } catch (_) {}
   }
 
+  function getDefaultAdaPair() {
+    const allowed = ['NIGHT', 'IAG', 'SNEK', 'MIN', 'WMTX', 'DJED', 'USDM', 'USDCX', 'HOSKY'];
+    try {
+      const saved = localStorage.getItem('george-default-ada-pair');
+      if (saved && allowed.includes(saved)) return saved;
+    } catch (_) {}
+    return 'NIGHT';
+  }
+
   async function autofillForecastActiveTarget() {
     const sel = document.getElementById('forecastAsset');
-    const asset = sel?.value || 'IAG';
+    const asset = sel?.value || getDefaultAdaPair();
     const targetInput = document.getElementById('forecastTargetPrice');
     const amountInput = document.getElementById('forecastAmount');
     const dirInput = document.getElementById('forecastDirection');
@@ -10281,7 +10565,7 @@ done
 
   async function runLimitOrderForecast() {
     const sel = document.getElementById('forecastAsset');
-    const asset = sel?.value || 'IAG';
+    const asset = sel?.value || getDefaultAdaPair();
     const direction = document.getElementById('forecastDirection')?.value || 'sell';
     const targetPrice = parseFloat(document.getElementById('forecastTargetPrice')?.value || '0');
     const amount = parseFloat(document.getElementById('forecastAmount')?.value || '0');

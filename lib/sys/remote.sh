@@ -254,6 +254,23 @@ _remote_ssh_base_args() {
     fi
 }
 
+# Foreground SSH tunnel runner for persistent systemd --user units (zero hardcoded IPs/users).
+remote_tunnel_exec_foreground() {
+    _remote_load_config
+    local _tunnel_target
+    _tunnel_target=$(_remote_tunnel_target)
+    if [ -z "$_tunnel_target" ]; then
+        echo "ERROR: REMOTE_SSH_TARGET not configured in ${GEORGE_DIR}/configs/remote.conf" >&2
+        return 1
+    fi
+    if [ "${REMOTE_REVERSE_TUNNEL:-1}" = "1" ]; then
+        _remote_exec "pkill -f 'sshd:.*notty' 2>/dev/null || true" 2>/dev/null || true
+        sleep 0.5
+    fi
+    _remote_ssh_base_args
+    exec ssh "${_REMOTE_SSH_ARGS[@]}" "$_tunnel_target"
+}
+
 _remote_watchdog() {
     for _fd in /proc/$BASHPID/fd/*; do
         _fd="${_fd##*/}"
@@ -535,6 +552,14 @@ remote_connect() {
     _err=$(mktemp "${TMPDIR:-/tmp}/remote-ssh-err.XXXXXX")
     local rc=0
     if ! _remote_in_test_sandbox && \
+       command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1 && \
+       [ -f "$HOME/.config/systemd/user/george-remote-tunnel.service" ]; then
+        _method="systemd-ssh"
+        systemctl --user reset-failed george-remote-tunnel.service 2>/dev/null || true
+        if ! systemctl --user restart george-remote-tunnel.service 2>"$_err"; then
+            rc=1
+        fi
+    elif ! _remote_in_test_sandbox && \
        command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
         _method="systemd-ssh"
         systemctl --user stop george-remote-tunnel.service 2>/dev/null || true
@@ -794,4 +819,63 @@ _remote_auto_reattach() {
         export REMOTE_LLAMA_CPP_URL="http://127.0.0.1:${REMOTE_LOCAL_LLAMACPP_PORT}"
         _REMOTE_CONNECTED=1
     fi
+}
+
+# ── Per-endpoint SSH tunnel helper (reads tunnel block from endpoints.json v2) ──
+# Usage: remote_tunnel_for_endpoint <endpoint_id> [start|stop|status]
+remote_tunnel_for_endpoint() {
+    local ep_id="${1:-}"
+    local action="${2:-status}"
+    [ -z "$ep_id" ] && { echo "Usage: remote_tunnel_for_endpoint <ep_id> [start|stop|status]" >&2; return 1; }
+    local _py=""
+    if [ -x "${LODGE_DIR}/.venv/bin/python" ]; then
+        _py="${LODGE_DIR}/.venv/bin/python"
+    elif command -v python3 &>/dev/null; then
+        _py="python3"
+    fi
+    [ -z "$_py" ] && return 1
+    local _tjson
+    _tjson=$(GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/core/endpoints_store.py" show 2>/dev/null | jq -c --arg id "$ep_id" '(.endpoints[$id] // (.endpoints[]? | select(.id == $id))) | .tunnel // empty' 2>/dev/null || true)
+    if [ -z "$_tjson" ] || [ "$_tjson" = "null" ]; then
+        echo "No tunnel configured for endpoint '$ep_id'" >&2
+        return 1
+    fi
+    local _ssh_target _ssh_port _local_port _remote_port _jump _pidfile
+    _ssh_target=$(printf '%s' "$_tjson" | jq -r '.ssh_target // empty')
+    _ssh_port=$(printf '%s' "$_tjson" | jq -r '.ssh_port // 22')
+    _local_port=$(printf '%s' "$_tjson" | jq -r '.local_port // 18080')
+    _remote_port=$(printf '%s' "$_tjson" | jq -r '.remote_port // 8080')
+    _jump=$(printf '%s' "$_tjson" | jq -r '.jump_host // empty')
+    local _slug="${ep_id//[^a-zA-Z0-9_-]/_}"
+    _pidfile="${GEORGE_DIR}/state/tunnel-${_slug}.pid"
+
+    case "$action" in
+        status)
+            if [ -f "$_pidfile" ] && kill -0 "$(cat "$_pidfile" 2>/dev/null)" 2>/dev/null; then
+                echo "UP pid=$(cat "$_pidfile") ${_ssh_target} 127.0.0.1:${_local_port}->${_remote_port}"
+                return 0
+            fi
+            echo "DOWN ${_ssh_target} 127.0.0.1:${_local_port}->${_remote_port}"
+            return 1
+            ;;
+        stop)
+            if [ -f "$_pidfile" ]; then
+                local _p
+                _p=$(cat "$_pidfile" 2>/dev/null || true)
+                [ -n "$_p" ] && kill "$_p" 2>/dev/null || true
+                rm -f "$_pidfile"
+            fi
+            return 0
+            ;;
+        start)
+            [ -z "$_ssh_target" ] && return 1
+            mkdir -p "$(dirname "$_pidfile")"
+            local -a _args=(-N -f -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -p "$_ssh_port" -L "127.0.0.1:${_local_port}:127.0.0.1:${_remote_port}")
+            [ -n "$_jump" ] && _args+=(-J "$_jump")
+            [ -f "$REMOTE_SSH_KEY" ] && _args+=(-i "$REMOTE_SSH_KEY")
+            ssh "${_args[@]}" "$_ssh_target" &
+            echo $! > "$_pidfile"
+            return 0
+            ;;
+    esac
 }

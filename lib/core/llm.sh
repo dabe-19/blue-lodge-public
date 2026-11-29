@@ -578,6 +578,210 @@ _llm_is_fifo_safe() {
     return 0
 }
 
+# ── Universal OpenAI-Compat Transport, Auth, mTLS & FIFO Headers ─
+# Returns 0 (true) when the active target is a remote, standalone,
+# swarm peer, cloud API, or thin-client endpoint that MUST NOT trigger
+# local llama-server autostart, Ollama teardown, or ps-aux hijacking.
+_llm_endpoint_is_remote() {
+    case "${LODGE_COMPUTE_CLASS:-full_compute}" in
+        thin_client) return 0 ;;
+    esac
+    case "${ACTIVE_ENDPOINT_KIND:-}" in
+        standalone_shared|swarm_peer|cloud_api) return 0 ;;
+    esac
+    local _u="${LLAMA_CPP_URL:-}"
+    if [ -n "$_u" ]; then
+        local _host
+        _host=$(printf '%s' "$_u" | sed -E 's#^[a-zA-Z0-9+.-]+://##; s#/.*$##; s#:[0-9]+$##')
+        case "$_host" in
+            ""|127.0.0.1|localhost|"[::1]"|::1) ;;
+            *) return 0 ;;
+        esac
+    fi
+    return 1
+}
+
+# Build /chat/completions URL cleanly whether base ends in /v1, /openai, or bare host.
+_llm_chat_url() {
+    local _base="${1:-${LLAMA_CPP_URL:-http://127.0.0.1:8080}}"
+    _base="${_base%/}"
+    case "$_base" in
+        */v1|*/openai) printf '%s/chat/completions\n' "$_base" ;;
+        *) printf '%s/v1/chat/completions\n' "$_base" ;;
+    esac
+}
+
+# Build /models URL cleanly for OpenAI-compatible health/model discovery.
+_llm_models_url() {
+    local _base="${1:-${LLAMA_CPP_URL:-http://127.0.0.1:8080}}"
+    _base="${_base%/}"
+    case "$_base" in
+        */v1|*/openai) printf '%s/models\n' "$_base" ;;
+        *) printf '%s/v1/models\n' "$_base" ;;
+    esac
+}
+
+# Resolve a secret_ref from env first, then $GEORGE_DIR/keys.conf (0600).
+# Never echoes key name or logs value.
+_llm_resolve_secret_ref() {
+    local _ref="$1"
+    [ -z "$_ref" ] && return 1
+    [[ "$_ref" =~ ^[A-Z0-9_]+$ ]] || return 1
+    local _val="${!_ref:-}"
+    if [ -n "$_val" ]; then
+        printf '%s' "$_val"
+        return 0
+    fi
+    local _kfile="${GEORGE_DIR:-${LODGE_DIR:-$HOME/blue-lodge}/.george}/keys.conf"
+    if [ -f "$_kfile" ]; then
+        local _k _v
+        while IFS='=' read -r _k _v; do
+            [[ "$_k" =~ ^[[:space:]]*# ]] && continue
+            [[ "$_k" =~ ^[[:space:]]*$ ]] && continue
+            _k="${_k//[[:space:]]/}"
+            if [ "$_k" = "$_ref" ]; then
+                _v="${_v#"${_v%%[![:space:]]*}"}"
+                _v="${_v%"${_v##*[![:space:]]}"}"
+                _v="${_v#\"}"
+                _v="${_v%\"}"
+                _v="${_v#\'}"
+                _v="${_v%\'}"
+                printf '%s' "$_v"
+                return 0
+            fi
+        done < "$_kfile"
+    fi
+    return 1
+}
+
+# Escape a string for safe inclusion inside curl -K double-quoted config values.
+_llm_curl_cfg_escape() {
+    local _s="$1"
+    _s="${_s//$'\r'/}"
+    _s="${_s//$'\n'/}"
+    _s="${_s//\\/\\\\}"
+    _s="${_s//\"/\\\"}"
+    printf '%s' "$_s"
+}
+
+# Create a 0600 ephemeral curl -K config file carrying:
+# - Authorization: Bearer <token> (never exposed in ps aux / argv)
+# - Optional mTLS (cacert, cert, key)
+# - FIFO Priority IPC coordination headers (X-Lodge-*)
+# Usage: _llm_make_curl_cfg <out_file> [extra_headers_flag]
+_llm_make_curl_cfg() {
+    local _cfg="$1"
+    local _old_umask
+    _old_umask=$(umask)
+    umask 077
+    : > "$_cfg"
+    chmod 600 "$_cfg" 2>/dev/null || true
+
+    local _auth_type="${ACTIVE_ENDPOINT_AUTH_TYPE:-}"
+    local _secret_ref="${ACTIVE_ENDPOINT_AUTH_SECRET_REF:-}"
+    if [ -n "$_secret_ref" ] && [ "$_auth_type" != "none" ]; then
+        local _tok=""
+        _tok=$(_llm_resolve_secret_ref "$_secret_ref" 2>/dev/null || true)
+        if [ -n "$_tok" ]; then
+            local _hdr_name="${ACTIVE_ENDPOINT_AUTH_HEADER:-Authorization}"
+            local _prefix="${ACTIVE_ENDPOINT_AUTH_PREFIX:-Bearer }"
+            local _esc
+            _esc=$(_llm_curl_cfg_escape "${_hdr_name}: ${_prefix}${_tok}")
+            printf 'header = "%s"\n' "$_esc" >> "$_cfg"
+        fi
+    fi
+
+    # Optional mTLS client/CA certificates (Hiram K8s / sovereign swarm alignment)
+    if [ -n "${ACTIVE_ENDPOINT_TLS_CA:-}" ] && [ -f "${ACTIVE_ENDPOINT_TLS_CA}" ]; then
+        printf 'cacert = "%s"\n' "$(_llm_curl_cfg_escape "$ACTIVE_ENDPOINT_TLS_CA")" >> "$_cfg"
+    fi
+    if [ -n "${ACTIVE_ENDPOINT_TLS_CERT:-}" ] && [ -f "${ACTIVE_ENDPOINT_TLS_CERT}" ]; then
+        printf 'cert = "%s"\n' "$(_llm_curl_cfg_escape "$ACTIVE_ENDPOINT_TLS_CERT")" >> "$_cfg"
+    fi
+    if [ -n "${ACTIVE_ENDPOINT_TLS_KEY:-}" ] && [ -f "${ACTIVE_ENDPOINT_TLS_KEY}" ]; then
+        printf 'key = "%s"\n' "$(_llm_curl_cfg_escape "$ACTIVE_ENDPOINT_TLS_KEY")" >> "$_cfg"
+    fi
+    if [ "${ACTIVE_ENDPOINT_TLS_VERIFY:-1}" = "0" ]; then
+        printf 'insecure\n' >> "$_cfg"
+    fi
+
+    # Priority FIFO IPC coordination headers (so remote endpoints & HTTP peers
+    # know caller node, compute class, task, priority, and active lease id)
+    local _node_id="${LODGE_NODE_NAME:-$(hostname -s 2>/dev/null || echo lodge-node)}"
+    local _cclass="${LODGE_COMPUTE_CLASS:-full_compute}"
+    local _task_id="${ACTIVE_TASK_ID:-${LLM_SCENARIO:-interactive}}"
+    local _prio="${ACTIVE_TASK_PRIORITY:-100}"
+    printf 'header = "X-Lodge-Node-Id: %s"\n' "$(_llm_curl_cfg_escape "$_node_id")" >> "$_cfg"
+    printf 'header = "X-Lodge-Compute-Class: %s"\n' "$(_llm_curl_cfg_escape "$_cclass")" >> "$_cfg"
+    printf 'header = "X-Lodge-Task-Id: %s"\n' "$(_llm_curl_cfg_escape "$_task_id")" >> "$_cfg"
+    printf 'header = "X-Lodge-Priority: %s"\n' "$(_llm_curl_cfg_escape "$_prio")" >> "$_cfg"
+    if [ -n "${ACTIVE_LEASE_ID:-}" ]; then
+        printf 'header = "X-Lodge-Lease-Id: %s"\n' "$(_llm_curl_cfg_escape "$ACTIVE_LEASE_ID")" >> "$_cfg"
+    fi
+    if [ -n "${ACTIVE_LEASE_EPOCH:-}" ]; then
+        printf 'header = "X-Lodge-Lease-Epoch: %s"\n' "$(_llm_curl_cfg_escape "$ACTIVE_LEASE_EPOCH")" >> "$_cfg"
+    fi
+    if [ -n "${SWARM_ADDR:-}" ]; then
+        printf 'header = "X-Lodge-Swarm-Addr: %s"\n' "$(_llm_curl_cfg_escape "$SWARM_ADDR")" >> "$_cfg"
+    fi
+    if [ -n "${SWARM_QOS_TAG:-}" ]; then
+        printf 'header = "X-Lodge-Swarm-QoS: %s"\n' "$(_llm_curl_cfg_escape "$SWARM_QOS_TAG")" >> "$_cfg"
+    fi
+
+    umask "$_old_umask"
+}
+
+# Universal health probe for llama-server AND OpenAI-compatible remote/cloud endpoints.
+# Returns 0 if healthy, 2 if loading/busy, 1 if unreachable.
+_llm_health_check() {
+    local _base="${1:-${LLAMA_CPP_URL:-http://127.0.0.1:8080}}"
+    local _max_t="${2:-2}"
+    local _cfg="${TMPDIR:-/tmp}/.lodge-curl-hlth-$$-$RANDOM.cfg"
+    _llm_make_curl_cfg "$_cfg"
+
+    local _fmt="${ACTIVE_ENDPOINT_API_FORMAT:-}"
+    local _kind="${ACTIVE_ENDPOINT_KIND:-}"
+    local _resp=""
+
+    if [ "$_kind" = "cloud_api" ] || [ "$_fmt" = "openai_compat" ]; then
+        _resp=$(curl -sf --max-time "$_max_t" -K "$_cfg" "$(_llm_models_url "$_base")" 2>/dev/null || true)
+        if [ -n "$_resp" ] && printf '%s' "$_resp" | grep -qE '"data"|"models"|"object"|"id"'; then
+            rm -f "$_cfg"
+            return 0
+        fi
+    fi
+
+    _resp=$(curl -sf --max-time "$_max_t" -K "$_cfg" "${_base%/}/health" 2>/dev/null || true)
+    if [ -n "$_resp" ] && printf '%s' "$_resp" | grep -q '"status"'; then
+        rm -f "$_cfg"
+        local _st
+        _st=$(printf '%s' "$_resp" | jq -r '.status // empty' 2>/dev/null || true)
+        if [ "$_st" = "loading model" ] || [ "$_st" = "no slot available" ]; then
+            return 2
+        fi
+        return 0
+    fi
+
+    # Fallback: OpenAI-compat /v1/models check for vLLM, Ollama /v1, LM Studio, or cloud proxies
+    _resp=$(curl -sf --max-time "$_max_t" -K "$_cfg" "$(_llm_models_url "$_base")" 2>/dev/null || true)
+    rm -f "$_cfg"
+    if [ -n "$_resp" ] && printf '%s' "$_resp" | grep -qE '"data"|"models"|"object"|"id"'; then
+        return 0
+    fi
+    return 1
+}
+
+# Feed OpenAI-compat rate-limit response headers back into adaptive pacer when loaded.
+_llm_record_response_headers() {
+    local _hdr_file="$1"
+    [ -f "$_hdr_file" ] || return 0
+    if [ "${ACTIVE_ENDPOINT_KIND:-}" = "cloud_api" ] && declare -f _provider_adapt_rate_limits &>/dev/null; then
+        local _ep_key="${ACTIVE_ENDPOINT_ID:-cloud}"
+        _provider_adapt_rate_limits "$_ep_key" "$_hdr_file" 2>/dev/null || true
+    fi
+    rm -f "$_hdr_file" 2>/dev/null || true
+}
+
 # ── Backend detection ──────────────────────────────────────────
 # Returns "llamacpp" or "ollama". Caches result for the session
 # to avoid repeated network pings. Clear _LLM_BACKEND_CACHE to re-detect.
@@ -593,12 +797,27 @@ _llm_detect_backend() {
     [ "${LODGE_DEBUG:-0}" -eq 1 ] && [[ "${LODGE_PLATFORM:-}" == "ish" ]] && [ "${_REMOTE_CONNECTED:-0}" -eq 1 ] \
         && ui_dim "  [debug] iSH + remote: pipe-based streaming (FIFO bypass)" 2>/dev/null >/dev/tty
 
+    # Remote / Thin-Client / Standalone / Swarm-Peer / Cloud-API fast path:
+    # NEVER auto-start a local llama-server, kill Ollama, or scan ps aux.
+    if _llm_endpoint_is_remote; then
+        case "${LLM_BACKEND:-}" in
+            ollama)
+                _LLM_BACKEND_CACHE="ollama"
+                echo "ollama"
+                return 0
+                ;;
+        esac
+        _LLM_BACKEND_CACHE="llamacpp"
+        echo "llamacpp"
+        return 0
+    fi
+
     # Manual override — skip detection
     case "$LLM_BACKEND" in
         llamacpp|llama-cpp|llama_cpp)
             # Verify server is actually responding; if not, try to start it.
             # This handles: phone sleep killed the process, OOM, session restart.
-            if ! curl -sf --max-time 2 "$LLAMA_CPP_URL/health" 2>/dev/null | grep -q '"status"'; then
+            if ! _llm_health_check "$LLAMA_CPP_URL" 2; then
                 # Not healthy — attempt auto-start (quiet, non-recursive)
                 if [ "${_LLM_AUTOSTART_GUARD:-0}" -eq 0 ]; then
                     _LLM_AUTOSTART_GUARD=1
@@ -635,8 +854,8 @@ _llm_detect_backend() {
             ;;
     esac
 
-    # Auto-detect: try llama-server health endpoint first (faster GPU path)
-    if curl -sf --max-time 2 "$LLAMA_CPP_URL/health" 2>/dev/null | grep -q '"status"'; then
+    # Auto-detect: try llama-server / OpenAI-compat health endpoint first (faster GPU path)
+    if _llm_health_check "$LLAMA_CPP_URL" 2; then
         _LLM_BACKEND_CACHE="llamacpp"
         echo "llamacpp"
         return 0
@@ -1328,9 +1547,27 @@ _llm_build_llamacpp_payload() {
     if [ "${LODGE_NOTHINK:-0}" -eq 1 ] || [ "${AGENT_SKIP_REASONING:-0}" -eq 1 ] || [ "${_LLM_SKIP_REASONING:-0}" -eq 1 ]; then
         _en_think="false"
     fi
+    local _req_model="${ACTIVE_ENDPOINT_MODEL:-${LODGE_MODEL:-}}"
+
+    # Strict OpenAI-compatible payload for cloud APIs (omits llama-server-only extensions)
+    if [ "${ACTIVE_ENDPOINT_KIND:-}" = "cloud_api" ] || [ "${ACTIVE_ENDPOINT_API_FORMAT:-}" = "openai_compat" ]; then
+        jq -n \
+            --arg model "$_req_model" \
+            --argjson messages "$messages" \
+            --argjson max_tokens "$max_tokens" \
+            --argjson temperature "$temp" \
+            --argjson frequency_penalty "$freq" \
+            --argjson presence_penalty "$pres" \
+            --argjson top_p "$top_p" \
+            --argjson stream "$stream" \
+            --arg stop "$stop_token" \
+            '{messages:$messages, max_tokens:$max_tokens, temperature:$temperature, frequency_penalty:$frequency_penalty, presence_penalty:$presence_penalty, top_p:$top_p, stream:$stream} + (if ($model | length) > 0 then {model:$model} else {} end) + (if ($stop | length) > 0 then {stop:[$stop]} else {} end)'
+        return 0
+    fi
 
     if [ "$stream" = "true" ]; then
         jq -n \
+            --arg model "$_req_model" \
             --argjson messages "$messages" \
             --argjson max_tokens "$max_tokens" \
             --argjson temperature "$temp" \
@@ -1344,9 +1581,10 @@ _llm_build_llamacpp_payload() {
             --arg stop "$stop_token" \
             --arg reasoning_effort "$r_effort" \
             --argjson en_think "$_en_think" \
-            '{messages:$messages, max_tokens:$max_tokens, temperature:$temperature, frequency_penalty:$frequency_penalty, presence_penalty:$presence_penalty, top_p:$top_p, top_k:$top_k, min_p:$min_p, stream:$stream, reasoning_effort:$reasoning_effort, chat_template_kwargs:{preserve_thinking:true, enable_thinking:$en_think}, stream_options:{include_usage:true}} + (if ($grammar | length) > 0 then {grammar:$grammar} else {} end) + (if ($stop | length) > 0 then {stop:[$stop]} else {} end)'
+            '{messages:$messages, max_tokens:$max_tokens, temperature:$temperature, frequency_penalty:$frequency_penalty, presence_penalty:$presence_penalty, top_p:$top_p, top_k:$top_k, min_p:$min_p, stream:$stream, reasoning_effort:$reasoning_effort, chat_template_kwargs:{preserve_thinking:true, enable_thinking:$en_think}, stream_options:{include_usage:true}} + (if ($model | length) > 0 then {model:$model} else {} end) + (if ($grammar | length) > 0 then {grammar:$grammar} else {} end) + (if ($stop | length) > 0 then {stop:[$stop]} else {} end)'
     else
         jq -n \
+            --arg model "$_req_model" \
             --argjson messages "$messages" \
             --argjson max_tokens "$max_tokens" \
             --argjson temperature "$temp" \
@@ -1360,7 +1598,7 @@ _llm_build_llamacpp_payload() {
             --arg stop "$stop_token" \
             --arg reasoning_effort "$r_effort" \
             --argjson en_think "$_en_think" \
-            '{messages:$messages, max_tokens:$max_tokens, temperature:$temperature, frequency_penalty:$frequency_penalty, presence_penalty:$presence_penalty, top_p:$top_p, top_k:$top_k, min_p:$min_p, stream:$stream, reasoning_effort:$reasoning_effort, chat_template_kwargs:{preserve_thinking:true, enable_thinking:$en_think}} + (if ($grammar | length) > 0 then {grammar:$grammar} else {} end) + (if ($stop | length) > 0 then {stop:[$stop]} else {} end)'
+            '{messages:$messages, max_tokens:$max_tokens, temperature:$temperature, frequency_penalty:$frequency_penalty, presence_penalty:$presence_penalty, top_p:$top_p, top_k:$top_k, min_p:$min_p, stream:$stream, reasoning_effort:$reasoning_effort, chat_template_kwargs:{preserve_thinking:true, enable_thinking:$en_think}} + (if ($model | length) > 0 then {model:$model} else {} end) + (if ($grammar | length) > 0 then {grammar:$grammar} else {} end) + (if ($stop | length) > 0 then {stop:[$stop]} else {} end)'
     fi
 }
 
@@ -1397,20 +1635,8 @@ llm_check() {
     backend=$(_llm_detect_backend)
 
     if [ "$backend" = "llamacpp" ]; then
-        # llama-server /health returns {"status":"ok"} when ready
-        local resp
-        resp=$(curl -sf --max-time 5 "$LLAMA_CPP_URL/health" 2>/dev/null)
-        if [ $? -ne 0 ]; then
-            return 1
-        fi
-        local status
-        status=$(echo "$resp" | jq -r '.status // empty' 2>/dev/null)
-        if [ "$status" = "ok" ]; then
-            return 0
-        elif [ "$status" = "loading model" ] || [ "$status" = "no slot available" ]; then
-            return 2  # Server running but not ready
-        fi
-        return 1
+        _llm_health_check "$LLAMA_CPP_URL" 5
+        return $?
     fi
 
     # Ollama path (original)
@@ -1433,11 +1659,7 @@ llm_is_loaded() {
     backend=$(_llm_detect_backend)
 
     if [ "$backend" = "llamacpp" ]; then
-        # llama-server always has its model loaded if /health returns ok
-        local resp
-        resp=$(curl -sf --max-time 2 "$LLAMA_CPP_URL/health" 2>/dev/null)
-        [ $? -ne 0 ] && return 1
-        echo "$resp" | jq -e '.status == "ok"' &>/dev/null
+        _llm_health_check "$LLAMA_CPP_URL" 2
         return $?
     fi
 
@@ -1499,11 +1721,16 @@ llm_warmup() {
     backend=$(_llm_detect_backend)
 
     if [ "$backend" = "llamacpp" ]; then
-        # llama-server loads the model at startup. Send a trivial
-        # completion to verify it's responsive.
-        curl -sf --max-time 10 "$LLAMA_CPP_URL/v1/chat/completions" \
+        # llama-server / OpenAI-compat endpoint: send minimal completion to verify.
+        local _wcfg="${TMPDIR:-/tmp}/.lodge-curl-warm-$$-$RANDOM.cfg"
+        _llm_make_curl_cfg "$_wcfg"
+        local _wmodel="${ACTIVE_ENDPOINT_MODEL:-${LODGE_MODEL:-}}"
+        local _wbody
+        _wbody=$(jq -n --arg m "$_wmodel" '{messages:[{role:"user",content:"hi"}],max_tokens:1} + (if ($m | length) > 0 then {model:$m} else {} end)')
+        curl -sf --max-time 10 -K "$_wcfg" "$(_llm_chat_url "$LLAMA_CPP_URL")" \
             -H "Content-Type: application/json" \
-            -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":1}' > /dev/null 2>&1
+            -d "$_wbody" > /dev/null 2>&1
+        rm -f "$_wcfg"
         return 0
     fi
 
@@ -1625,6 +1852,21 @@ _llm_start_ollama_server() {
 llm_ensure() {
     # Provider harness: no local backend needed
     [ -n "${GEORGE_PROVIDER:-}" ] && return 0
+
+    # Remote / Thin-Client / Standalone / Swarm-Peer / Cloud-API guard:
+    # NEVER launch local llama-server or Ollama when targeting a remote endpoint.
+    if _llm_endpoint_is_remote; then
+        _LLM_BACKEND_CACHE="llamacpp"
+        if _llm_health_check "$LLAMA_CPP_URL" 5; then
+            return 0
+        fi
+        # Cloud APIs sometimes block unauthenticated or /models probes; allow through if cloud_api
+        if [ "${ACTIVE_ENDPOINT_KIND:-}" = "cloud_api" ]; then
+            return 0
+        fi
+        ui_warn "Remote inference endpoint unreachable: ${LLAMA_CPP_URL:-unset} (${ACTIVE_ENDPOINT_ID:-remote})"
+        return 1
+    fi
 
     # Ensure active model reflects LODGE_MODEL_PRIMARY for checks/resolving
     if [ -n "${LODGE_MODEL_PRIMARY:-}" ]; then
@@ -2172,11 +2414,17 @@ ${prompt}"
         fi
 
         local _payload_file="$_tmpdir/.lodge-payload-gen-$$.json"
+        local _curl_cfg="$_tmpdir/.lodge-curl-gen-$$-$RANDOM.cfg"
+        local _hdr_file="$_tmpdir/.lodge-hdr-gen-$$-$RANDOM.txt"
+        local _chat_url
+        _chat_url=$(_llm_chat_url "$LLAMA_CPP_URL")
+        _llm_make_curl_cfg "$_curl_cfg"
         echo "$payload" > "$_payload_file"
 
         if [ "$_use_fifo" -eq 1 ]; then
             $timeout_cmd curl -sN --connect-timeout 10 --max-time "$curl_timeout" \
-                "$LLAMA_CPP_URL/v1/chat/completions" \
+                -K "$_curl_cfg" -D "$_hdr_file" \
+                "$_chat_url" \
                 -H "Content-Type: application/json" \
                 -d @"$_payload_file" > "$_fifo" 2>/dev/null &
             local _bg_curl=$!
@@ -2391,11 +2639,13 @@ ${prompt}"
         else
             # Pipe mode: curl terminates via SIGPIPE when loop exits.
             $timeout_cmd curl -sN --connect-timeout 10 --max-time "$curl_timeout" \
-                "$LLAMA_CPP_URL/v1/chat/completions" \
+                -K "$_curl_cfg" -D "$_hdr_file" \
+                "$_chat_url" \
                 -H "Content-Type: application/json" \
                 -d @"$_payload_file" 2>/dev/null | _llm_gen_sse_loop
         fi
-        rm -f "$_payload_file"
+        rm -f "$_payload_file" "$_curl_cfg"
+        _llm_record_response_headers "$_hdr_file"
 
         _LLM_ACTIVE=0
         if [ ! -f "$_got_tokens" ]; then
@@ -2603,11 +2853,17 @@ ${prompt}"
         fi
 
         local _payload_file="$_tmpdir/.lodge-payload-stream-$$.json"
+        local _curl_cfg="$_tmpdir/.lodge-curl-stream-$$-$RANDOM.cfg"
+        local _hdr_file="$_tmpdir/.lodge-hdr-stream-$$-$RANDOM.txt"
+        local _chat_url
+        _chat_url=$(_llm_chat_url "$LLAMA_CPP_URL")
+        _llm_make_curl_cfg "$_curl_cfg"
         echo "$payload" > "$_payload_file"
 
         if [ "$_use_fifo" -eq 1 ]; then
             $timeout_cmd curl -sN --connect-timeout 10 --max-time "$curl_timeout" \
-                "$LLAMA_CPP_URL/v1/chat/completions" \
+                -K "$_curl_cfg" -D "$_hdr_file" \
+                "$_chat_url" \
                 -H "Content-Type: application/json" \
                 -d @"$_payload_file" > "$_fifo" 2>/dev/null &
             local _bg_curl=$!
@@ -2836,11 +3092,13 @@ ${prompt}"
         else
             # Pipe mode: curl terminates via SIGPIPE when loop exits.
             $timeout_cmd curl -sN --connect-timeout 10 --max-time "$curl_timeout" \
-                "$LLAMA_CPP_URL/v1/chat/completions" \
+                -K "$_curl_cfg" -D "$_hdr_file" \
+                "$_chat_url" \
                 -H "Content-Type: application/json" \
                 -d @"$_payload_file" 2>/dev/null | _llm_stream_sse_loop
         fi
-        rm -f "$_payload_file"
+        rm -f "$_payload_file" "$_curl_cfg"
+        _llm_record_response_headers "$_hdr_file"
 
         ui_spinner_stop
         rm -f "$_llm_ft_file"
@@ -2969,17 +3227,31 @@ llm_chat() {
             full_messages="$messages"
         fi
 
+        local _chat_model="${ACTIVE_ENDPOINT_MODEL:-${LODGE_MODEL:-}}"
         # top_p is standard OpenAI; top_k and min_p are llama-server extensions
-        payload=$(jq -n \
-            --argjson messages "$full_messages" \
-            --argjson max_tokens "$max_tok" \
-            --argjson temperature "$temp" \
-            --argjson frequency_penalty "$freq" \
-            --argjson presence_penalty "$pres" \
-            --argjson top_p "$top_p" \
-            --argjson top_k "$top_k" \
-            --argjson min_p "$min_p" \
-            '{messages:$messages, max_tokens:$max_tokens, temperature:$temperature, frequency_penalty:$frequency_penalty, presence_penalty:$presence_penalty, top_p:$top_p, top_k:$top_k, min_p:$min_p, stream: true}')
+        if [ "${ACTIVE_ENDPOINT_KIND:-}" = "cloud_api" ] || [ "${ACTIVE_ENDPOINT_API_FORMAT:-}" = "openai_compat" ]; then
+            payload=$(jq -n \
+                --arg model "$_chat_model" \
+                --argjson messages "$full_messages" \
+                --argjson max_tokens "$max_tok" \
+                --argjson temperature "$temp" \
+                --argjson frequency_penalty "$freq" \
+                --argjson presence_penalty "$pres" \
+                --argjson top_p "$top_p" \
+                '{messages:$messages, max_tokens:$max_tokens, temperature:$temperature, frequency_penalty:$frequency_penalty, presence_penalty:$presence_penalty, top_p:$top_p, stream: true} + (if ($model | length) > 0 then {model:$model} else {} end)')
+        else
+            payload=$(jq -n \
+                --arg model "$_chat_model" \
+                --argjson messages "$full_messages" \
+                --argjson max_tokens "$max_tok" \
+                --argjson temperature "$temp" \
+                --argjson frequency_penalty "$freq" \
+                --argjson presence_penalty "$pres" \
+                --argjson top_p "$top_p" \
+                --argjson top_k "$top_k" \
+                --argjson min_p "$min_p" \
+                '{messages:$messages, max_tokens:$max_tokens, temperature:$temperature, frequency_penalty:$frequency_penalty, presence_penalty:$presence_penalty, top_p:$top_p, top_k:$top_k, min_p:$min_p, stream: true} + (if ($model | length) > 0 then {model:$model} else {} end)')
+        fi
 
         local curl_timeout="${LLM_TIMEOUT:-600}"
         local timeout_cmd=""
@@ -3005,11 +3277,17 @@ llm_chat() {
         fi
 
         local _payload_file="$_tmpdir/.lodge-payload-chat-$$.json"
+        local _curl_cfg="$_tmpdir/.lodge-curl-chat-$$-$RANDOM.cfg"
+        local _hdr_file="$_tmpdir/.lodge-hdr-chat-$$-$RANDOM.txt"
+        local _chat_url
+        _chat_url=$(_llm_chat_url "$LLAMA_CPP_URL")
+        _llm_make_curl_cfg "$_curl_cfg"
         echo "$payload" > "$_payload_file"
 
         if [ "$_use_fifo" -eq 1 ]; then
             $timeout_cmd curl -sN --connect-timeout 10 --max-time "$curl_timeout" \
-                "$LLAMA_CPP_URL/v1/chat/completions" \
+                -K "$_curl_cfg" -D "$_hdr_file" \
+                "$_chat_url" \
                 -H "Content-Type: application/json" \
                 -d @"$_payload_file" > "$_fifo" 2>/dev/null &
             local _bg_curl=$!
@@ -3043,11 +3321,13 @@ llm_chat() {
         else
             # Pipe mode: curl terminates via SIGPIPE when loop exits.
             $timeout_cmd curl -sN --connect-timeout 10 --max-time "$curl_timeout" \
-                "$LLAMA_CPP_URL/v1/chat/completions" \
+                -K "$_curl_cfg" -D "$_hdr_file" \
+                "$_chat_url" \
                 -H "Content-Type: application/json" \
                 -d @"$_payload_file" 2>/dev/null | _llm_chat_sse_loop
         fi
-        rm -f "$_payload_file"
+        rm -f "$_payload_file" "$_curl_cfg"
+        _llm_record_response_headers "$_hdr_file"
 
         _LLM_ACTIVE=0
         if [ ! -f "$_got_tokens" ]; then
@@ -3249,8 +3529,13 @@ im.save(sys.argv[2], format="JPEG", quality=85, optimize=True)
         local _spinner_pid="$_SPINNER_PID"
         local _first_token=0
 
+        local _v_cfg="${TMPDIR:-/tmp}/.lodge-curl-vis-$$-$RANDOM.cfg"
+        local _v_hdr="${TMPDIR:-/tmp}/.lodge-hdr-vis-$$-$RANDOM.txt"
+        _llm_make_curl_cfg "$_v_cfg"
+
         printf '%s' "$payload" | $timeout_cmd curl -sN --connect-timeout 10 --max-time "$curl_timeout" \
-            "$vision_base_url/v1/chat/completions" \
+            -K "$_v_cfg" -D "$_v_hdr" \
+            "$(_llm_chat_url "$vision_base_url")" \
             -H "Content-Type: application/json" \
             -d @- 2>/tmp/lodge-vision-curl.err | while IFS= read -r line; do
 
@@ -3281,6 +3566,8 @@ im.save(sys.argv[2], format="JPEG", quality=85, optimize=True)
             fi
         done
 
+        rm -f "$_v_cfg"
+        _llm_record_response_headers "$_v_hdr"
         ui_spinner_stop
         _LLM_ACTIVE=0
         rm -f "$_tmp_img" "$_tmp_resized" 2>/dev/null

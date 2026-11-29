@@ -114,6 +114,21 @@ def server_status() -> dict[str, Any]:
             st["n_ctx"] = st.get("n_ctx") or meta.get("n_ctx")
         except (urllib.error.URLError, OSError, ValueError, AttributeError, IndexError):
             pass
+        try:
+            loras = _get(ep["url"] + "/lora-adapters")
+            if isinstance(loras, list):
+                st["lora_adapters"] = [
+                    {
+                        "id": a.get("id"),
+                        "path": a.get("path"),
+                        "name": Path(str(a.get("path") or "")).resolve().name if a.get("path") else "",
+                        "scale": a.get("scale"),
+                    }
+                    for a in loras
+                    if isinstance(a, dict)
+                ]
+        except (urllib.error.URLError, OSError, ValueError, AttributeError):
+            pass
         st["model_rel"] = _map_model_path(st.get("model_path"))
         eps.append(st)
     active = None

@@ -46,6 +46,8 @@ services:
       - ENABLE_VISION=${ENABLE_VISION:-1}
       - ENABLE_MTP=${ENABLE_MTP:-1}
       - GGML_CUDA_BATCH_INVARIANT=1
+      - CUDA_CACHE_PATH=/workspace/.george/cache/nv_compute_cache
+      - CUDA_CACHE_MAXSIZE=2147483648
     volumes:
       # External host models directory mounted read-only (zero container weight)
       - ${MODELS_DIR:-${HOME}/models}:/models:ro
@@ -96,6 +98,8 @@ services:
       - ENABLE_VISION=1
       - ENABLE_MTP=1
       - GGML_CUDA_BATCH_INVARIANT=1
+      - CUDA_CACHE_PATH=/workspace/.george/cache/nv_compute_cache
+      - CUDA_CACHE_MAXSIZE=2147483648
     volumes:
       - ${MODELS_DIR:-${HOME}/models}:/models:ro
       - ./bin/prism:/opt/llama-prism-latest:ro
@@ -124,13 +128,23 @@ services:
       - "${BIND_ADDR:-127.0.0.1}:3000:3000"
     environment:
       - LODGE_DIR=/workspace
+      - GEORGE_DIR=/workspace/.george
+      - MODELS_DIR=/models
+      - LLAMA_CPP_URL=http://george-prism-server:8080
       - PRISM_URL=http://george-prism-server:8080
+      - SEARXNG_URL=http://george-searxng:8080
+      - MQTT_BROKER=george-mosquitto:1883
+      - GOOGLE_APPLICATION_CREDENTIALS=/root/.config/gcloud/application_default_credentials.json
       - PORT=3000
     volumes:
       - ./:/workspace
       - ./web/static:/app/static
+      - ${MODELS_DIR:-${HOME}/models}:/models:ro
+      - ${HOME}/.config/gcloud:/root/.config/gcloud:ro
     depends_on:
       - prism-inference
+      - george-mosquitto
+      - george-searxng
 
   # ── Local Gitea Git Forge ─────────────────────────────────────
   george-gitea:
@@ -167,16 +181,22 @@ services:
     depends_on:
       - george-gitea
 
-  # ── Sovereign MQTT Broker (Task-to-Task & Swarm Signaling) ────
+  # ── Sovereign MQTT Broker (Task-to-Task & Dual-Ring mTLS Swarm) ────
   george-mosquitto:
     image: eclipse-mosquitto:latest
     container_name: george-mosquitto
-    restart: unless-stopped
+    restart: always
     ports:
+      # Plaintext :1883 stays strictly on host loopback for local bridges & unit tests.
       - "${BIND_ADDR:-127.0.0.1}:1883:1883"
-    # No auth: acceptable only because the port binds to 127.0.0.1 by default. If you set BIND_ADDR=0.0.0.0,
-    # anyone on your network can publish events to George - configure a mosquitto password file first.
-    command: ["mosquitto", "-c", "/mosquitto-no-auth.conf"]
+      # TLS 1.3 mTLS (default :8883; override via SWARM_MTLS_PORT in .env) serves LAN/Tailscale peers.
+      - "${SWARM_MTLS_BIND_ADDR:-0.0.0.0}:${SWARM_MTLS_PORT:-8883}:8883"
+    volumes:
+      - ./.george/certs/swarm:/mosquitto/swarm:ro
+    command:
+      - "/bin/sh"
+      - "-c"
+      - "if [ -f /mosquitto/swarm/mosquitto/mosquitto.conf ]; then exec mosquitto -c /mosquitto/swarm/mosquitto/mosquitto.conf; else exec mosquitto -c /mosquitto-no-auth.conf; fi"
 
   # ── Sovereign SearXNG Metasearch Engine ───────────────────────
   george-searxng:

@@ -441,13 +441,47 @@ EOF
             fi
             ;;
         pr_sweep)
-            echo "Auditing PRs..." > "$task_dir/.phase"
-            unset _LIB_PR_LOADED
-            source "$LODGE_DIR/lib/agents/pr.sh" 2>/dev/null || true
-            if declare -f pr_sweep &>/dev/null; then
-                pr_sweep 2>&1 | tee -a "$task_dir/trajectory.log" >> "$CRON_LOG_FILE"
-                res=${PIPESTATUS[0]}
+            # Skip launching a second pr_sweep while an active ReAct pr_review_* is running
+            # (prevents 90s timeout self-kill loops and avoids repeatedly preempting swarm dialogues).
+            local _active_pr_rev=0 _pr_f _pr_pid
+            for _pr_f in "${GEORGE_DIR:-$LODGE_DIR/.george}"/telemetry/active/pr_review_*.json; do
+                [ -f "$_pr_f" ] || continue
+                _pr_pid=$(jq -r 'select(.status == "RUNNING") | .pid // empty' "$_pr_f" 2>/dev/null || true)
+                if [ -n "$_pr_pid" ] && [ "$_pr_pid" -gt 1 ] 2>/dev/null && kill -0 "$_pr_pid" 2>/dev/null; then
+                    _active_pr_rev=1
+                    break
+                fi
+            done
+            if [ "$_active_pr_rev" -eq 1 ]; then
+                echo "[cron] pr_sweep deferred: pr_review already running (PID ${_pr_pid})" >> "$CRON_LOG_FILE"
+                res=0
+                break
             fi
+            echo "Auditing PRs..." > "$task_dir/.phase"
+            {
+                local _pr_timeout="${CRON_PR_SWEEP_TIMEOUT:-420}"
+                if command -v timeout &>/dev/null; then
+                    timeout -k 10 "$_pr_timeout" bash -c '
+                        unset _LIB_PR_LOADED
+                        source "$LODGE_DIR/lib/agents/pr.sh" 2>/dev/null || true
+                        if declare -f pr_sweep &>/dev/null; then
+                            pr_sweep || true
+                        fi
+                    ' || {
+                        local _pr_ec=$?
+                        if [ "$_pr_ec" -eq 124 ] || [ "$_pr_ec" -eq 137 ]; then
+                            echo "[cron] WARN: pr_sweep hit ${_pr_timeout}s wall-clock cap; aborted stalled git/PR network call"
+                        fi
+                    }
+                else
+                    unset _LIB_PR_LOADED
+                    source "$LODGE_DIR/lib/agents/pr.sh" 2>/dev/null || true
+                    if declare -f pr_sweep &>/dev/null; then
+                        pr_sweep || true
+                    fi
+                fi
+            } 2>&1 | tee -a "$task_dir/trajectory.log" >> "$CRON_LOG_FILE"
+            res=${PIPESTATUS[0]}
             ;;
         issue_sweep)
             echo "Auditing alerts & issues..." > "$task_dir/.phase"
@@ -491,12 +525,30 @@ EOF
         discord_sweep)
             echo "Polling Discord mentions & DMs..." > "$task_dir/.phase"
             {
-                unset _LIB_DISCORD_BRIDGE_LOADED
-                source "$LODGE_DIR/lib/comms/discord_bridge.sh" 2>/dev/null || true
-                if declare -f discord_bridge_sweep &>/dev/null; then
-                    discord_bridge_sweep || true
-                elif declare -f discord_mentions_poll &>/dev/null; then
-                    discord_mentions_poll || true
+                local _ds_timeout="${CRON_DISCORD_SWEEP_TIMEOUT:-75}"
+                if command -v timeout &>/dev/null; then
+                    timeout -k 10 "$_ds_timeout" bash -c '
+                        unset _LIB_DISCORD_BRIDGE_LOADED
+                        source "$LODGE_DIR/lib/comms/discord_bridge.sh" 2>/dev/null || true
+                        if declare -f discord_bridge_sweep &>/dev/null; then
+                            discord_bridge_sweep || true
+                        elif declare -f discord_mentions_poll &>/dev/null; then
+                            discord_mentions_poll || true
+                        fi
+                    ' || {
+                        local _ds_ec=$?
+                        if [ "$_ds_ec" -eq 124 ] || [ "$_ds_ec" -eq 137 ]; then
+                            echo "[cron] WARN: discord_sweep hit ${_ds_timeout}s wall-clock cap; aborted stalled network call"
+                        fi
+                    }
+                else
+                    unset _LIB_DISCORD_BRIDGE_LOADED
+                    source "$LODGE_DIR/lib/comms/discord_bridge.sh" 2>/dev/null || true
+                    if declare -f discord_bridge_sweep &>/dev/null; then
+                        discord_bridge_sweep || true
+                    elif declare -f discord_mentions_poll &>/dev/null; then
+                        discord_mentions_poll || true
+                    fi
                 fi
             } 2>&1 | tee -a "$task_dir/trajectory.log" >> "$CRON_LOG_FILE"
             res=${PIPESTATUS[0]}

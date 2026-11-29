@@ -1,7 +1,7 @@
 {
   "name": "local-sleep-cycle-svd32",
   "role": "core-agent",
-  "model_slug": "local-active",
+  "model_slug": "gemma-4-e4b-it",
   "backend": "local",
   "base_model": "google/gemma-4-E4B-it",
   "base_source": "hf_direct",

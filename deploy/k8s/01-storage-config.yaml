@@ -17,6 +17,9 @@ data:
   K8S_NAMESPACE: "blue-lodge"
   K8S_INFERENCE_URL: "http://george-inference:8080"
   MODEL_HUB_RUNTIME: "k8s"
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: "safe.directory"
+  GIT_CONFIG_VALUE_0: "*"
   LANG: "C.UTF-8"
   LC_ALL: "C.UTF-8"
 ---

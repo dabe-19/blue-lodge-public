@@ -43,6 +43,10 @@ spec:
               value: "all"
             - name: NVIDIA_DRIVER_CAPABILITIES
               value: "compute,utility"
+            - name: CUDA_CACHE_PATH
+              value: "/workspace/.george/cache/nv_compute_cache"
+            - name: CUDA_CACHE_MAXSIZE
+              value: "2147483648"
           readinessProbe:
             httpGet:
               path: /health

@@ -5,6 +5,15 @@
 LODGE_DIR="${LODGE_DIR:-$HOME/blue-lodge}"
 GEORGE_DIR="${GEORGE_DIR:-${LODGE_DIR}/.george}"
 
+# Ensure headless / delegated ReAct loops inherit .venv (or container /opt/lodge-venv) on PATH
+if [ -d "$LODGE_DIR/.venv/bin" ] && [[ ":$PATH:" != *":$LODGE_DIR/.venv/bin:"* ]]; then
+    export VIRTUAL_ENV="${VIRTUAL_ENV:-$LODGE_DIR/.venv}"
+    export PATH="$LODGE_DIR/.venv/bin:$PATH"
+elif [ -d "/opt/lodge-venv/bin" ] && [[ ":$PATH:" != *":/opt/lodge-venv/bin:"* ]]; then
+    export VIRTUAL_ENV="${VIRTUAL_ENV:-/opt/lodge-venv}"
+    export PATH="/opt/lodge-venv/bin:$PATH"
+fi
+
 source "$LODGE_DIR/lib/ui/ui.sh"
 source "$LODGE_DIR/lib/core/endpoints.sh"
 source "$LODGE_DIR/lib/ui/commands.sh"
@@ -26,6 +35,57 @@ source "$LODGE_DIR/lib/core/run_ledger.sh" 2>/dev/null || true
 source "$LODGE_DIR/lib/core/react_envelope.sh" 2>/dev/null || true
 source "$LODGE_DIR/lib/core/react_evaluator.sh" 2>/dev/null || true
 source "$LODGE_DIR/lib/core/react_advisor.sh" 2>/dev/null || true
+
+_react_drain_swarm_results_inbox() {
+    local sdir="${1:-}" mf="${2:-}"
+    [ -n "$sdir" ] && [ -n "$mf" ] && [ -f "$mf" ] || return 0
+    local inbox="$sdir/.swarm_results_inbox.jsonl"
+    [ -s "$inbox" ] || return 0
+    local drain="$sdir/.swarm_results_inbox.draining.$$"
+    mv -f "$inbox" "$drain" 2>/dev/null || return 0
+    local block="" line tid ok_v st_v ec_v exec_v ring_v el_v dp_v rch_v out_v err_v ckpt_v
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        tid=$(jq -r '.task_id // "unknown"' <<<"$line" 2>/dev/null || echo "unknown")
+        ok_v=$(jq -r '.ok // false' <<<"$line" 2>/dev/null || echo "false")
+        st_v=$(jq -r '.status // empty' <<<"$line" 2>/dev/null || true)
+        ec_v=$(jq -r '.execution_class // empty' <<<"$line" 2>/dev/null || true)
+        exec_v=$(jq -r '.executor // .peer // "peer"' <<<"$line" 2>/dev/null || echo "peer")
+        ring_v=$(jq -r '.ring_id // "-"' <<<"$line" 2>/dev/null || echo "-")
+        el_v=$(jq -r '.elapsed_ms // 0' <<<"$line" 2>/dev/null || echo "0")
+        dp_v=$(jq -r '.discord_posted // false' <<<"$line" 2>/dev/null || echo "false")
+        rch_v=$(jq -r '.reply_channel // empty' <<<"$line" 2>/dev/null || true)
+        out_v=$(jq -r '.output // .summary // empty' <<<"$line" 2>/dev/null || true)
+        err_v=$(jq -r '.error // empty' <<<"$line" 2>/dev/null || true)
+        ckpt_v=$(jq -r '.resume_checkpoint // empty' <<<"$line" 2>/dev/null || true)
+        local entry="" status_lbl="COMPLETED"
+        if [ "$st_v" = "yielded_to_origin" ]; then
+            status_lbl="YIELDED_TO_ORIGIN (${err_v:-executor_busy})"
+            entry="[SWARM FAILBACK — EXECUTOR PREEMPTED, TAKE OVER TASK: task_id=${tid} · status=${status_lbl} · class=${ec_v:-failback} · executor=${exec_v} · ring=${ring_v} · elapsed=${el_v}ms]"$'\n'
+            entry+="Executor ${exec_v} yielded this task back to you because a higher-priority task is active on its GPU. Resume the work locally or re-route it to another idle peer."
+            [ -n "$ckpt_v" ] && entry+=$'\n\n'"--- Partial Executor Checkpoint ---"$'\n'"${ckpt_v}"
+            [ -n "$out_v" ] && [ "$out_v" != "$ckpt_v" ] && entry+=$'\n\n'"${out_v}"
+        else
+            if [ "$st_v" = "stalled" ]; then
+                status_lbl="STALLED (${err_v:-no_progress})"
+            elif [ "$ok_v" != "true" ]; then
+                status_lbl="FAILED (${err_v:-error})"
+            fi
+            entry="[SWARM ASYNC RESULT ARRIVED: task_id=${tid} · status=${status_lbl} · executor=${exec_v} · ring=${ring_v} · elapsed=${el_v}ms"
+            [ -n "$ec_v" ] && entry+=" · class=${ec_v}"
+            [ "$dp_v" = "true" ] && [ -n "$rch_v" ] && entry+=" · posted_to_discord=${rch_v}"
+            entry+="]"$'\n'"${out_v:-"(no output)"}"
+        fi
+        block+="${block:+$'\n\n'}${entry}"
+        ui_ok "  [swarm-async] Injected task ${tid} from ${exec_v} (${status_lbl})"
+    done < "$drain"
+    rm -f "$drain" 2>/dev/null || true
+    if [ -n "$block" ]; then
+        echo -e "\n\033[1;36m${block}\033[0m" >> "$sdir/trajectory.log" 2>/dev/null || true
+        [ -f "$sdir/scratchpad.md" ] && printf '\n### Swarm Async Result\n%s\n' "$block" >> "$sdir/scratchpad.md" 2>/dev/null || true
+        jq --arg msg "$block" '. += [{"role": "user", "content": $msg}]' "$mf" > "${mf}.tmp" && mv "${mf}.tmp" "$mf" 2>/dev/null || true
+    fi
+}
 
 # ── Steering messages ────────────────────────────────────────────────
 # Inside the tool-execution loop an assistant tool_calls message must be
@@ -259,6 +319,7 @@ _react_tool_is_mutating() {
 _react_classify_circuit_state() {
     local c_name="$1" c_args="${2:-}" err_text="${3:-}" search_streak="${4:-0}" fail_streak="${5:-0}" rep_strike="${6:-0}"
     if [[ "$err_text" =~ (restricted\ by\ system\ policy|Reputation\ Score|reputation\ level\ restricts|REPUTATION_CAPABILITY_DEFICIT) ]] || [ "$c_name" = "REPUTATION_CAPABILITY_DEFICIT" ]; then echo "REPUTATION_CAPABILITY_DEFICIT"
+    elif [[ "$err_text" =~ NOOP_BASH_COMMAND ]] || [ "$c_name" = "NOOP_BASH_LOOP" ]; then echo "NOOP_BASH_LOOP"
     elif [ "$c_name" = "TOOL_SEARCH_THRASHING" ] || [ "$c_name" = "tool_search" -a "$search_streak" -ge 2 ]; then echo "TOOL_SEARCH_THRASHING"
     elif [ "$c_name" = "TARGET_FILE_THRASHING" ] || [[ "$err_text" =~ Repeated\ file\ inspection|Target\ file ]]; then echo "TARGET_FILE_THRASHING"
     elif [ "$c_name" = "phytology_manage" ] || [[ "$c_args" =~ phyto ]] || [[ "$err_text" =~ /phytology\ failed|subcommand ]]; then echo "PHYTOLOGY_ERROR"
@@ -312,6 +373,7 @@ Instead, communicate directly to @${_auth_name} explaining that their reputation
                 fi
                 ;;
             PHYTOLOGY_ERROR) perturbation="[SYSTEM PERTURBATION: Phytology invocation error. Valid subcommands for phytology_manage are: 'status', 'audit', 'heal', 'rollback', 'prune', 'fitness', 'lignify', 'test'. Pass the action as a simple string parameter (e.g. action="status" or action="audit", flags="--cached"). Do NOT wrap arguments in raw JSON strings.]" ;;
+            NOOP_BASH_LOOP) perturbation="[SYSTEM PERTURBATION: No-op/comment-only bash_exec loop detected. Do NOT write thoughts, apologies, or tool names as '#' comments inside bash_exec. Call one of your mounted native tools directly (${_adv_tools:-file_read, web_search, swarm_peers, swarm_web_search}), run a real shell command, or conclude with your direct text answer.]" ;;
             SHELL_SYNTAX_ERROR) perturbation="[SYSTEM PERTURBATION: Shell syntax error or script failure in bash_exec ($last_error). When running Python via bash_exec: NEVER use double-quoted python3 -c \"...\"; ALWAYS use single-quoted heredocs (python3 - <<'EOF' ... EOF) or write scripts with file_write. NEVER call json.load/json.loads without try...except Exception as e. Or use native arxiv_search, hn_search, searxng_science_search, or web_search directly.]" ;;
             ACTION_REPETITION) perturbation="[SYSTEM PERTURBATION: Action repetition ceiling breached ($action_summary). Repeating this action is strictly prohibited. You MUST switch tools or significantly modify parameters immediately to proceed.]" ;;
             CONSECUTIVE_TOOL_FAILURES)
@@ -417,6 +479,133 @@ _react_trip_circuit_breaker() {
     declare -f fifo_channel_close &>/dev/null && fifo_channel_close "$session_id" 2>/dev/null || true
 }
 
+# ── Swarm-Assisted Circuit Breaker (First-Choice Peer Failover) ──────
+# Before hard-tripping on a local stall, repetition loop, or dead inference endpoint,
+# check if an online swarm peer has spare capacity and delegate rescue execution.
+# Strict guards: never ping-pong (SWARM_HOP_TTL<=0 / SWARM_DELEGATED_BY / once per session)
+# and never bypass untrusted/reputation-gated policy profiles.
+_react_swarm_rescue_failover() {
+    local session_id="${1:-}" workdir="${2:-$PWD}" session_dir="${3:-}" reason="${4:-local_circuit_breaker}" rescue_goal="${5:-${goal:-}}" messages_file="${6:-}" macro_file="${7:-}" hd_file="${8:-}"
+
+    [ "${REACT_SWARM_RESCUE_DISABLED:-0}" = "1" ] && return 1
+    [ "${_SWARM_RESCUE_ATTEMPTED:-0}" = "1" ] && return 1
+    [ -n "${SWARM_DELEGATED_BY:-}" ] && return 1
+    if [[ "${SWARM_HOP_TTL:-}" =~ ^[0-9]+$ ]] && [ "${SWARM_HOP_TTL}" -le 0 ]; then
+        return 1
+    fi
+    case "${tool_filter:-default}" in
+        social_untrusted|untrusted_social|escalation|pr_reviewer|reviewer|model_hub)
+            return 1 ;;
+    esac
+    if [[ "$reason" =~ REPUTATION_CAPABILITY_DEFICIT|reputation ]]; then
+        return 1
+    fi
+
+    local _sw_daemon="${REACT_SWARM_DAEMON_PY:-${LODGE_DIR:-$workdir}/lib/agents/swarm_daemon.py}"
+    local _sw_state="${GEORGE_DIR:-${LODGE_DIR:-$workdir}/.george}/swarm/state.json"
+    [ -f "$_sw_daemon" ] || return 1
+    [ -f "$_sw_state" ] || [ -n "${REACT_SWARM_DAEMON_PY:-}" ] || return 1
+
+    local _sw_py="python3"
+    local _peers_json=""
+    _peers_json=$(timeout 5s "$_sw_py" "$_sw_daemon" peers-summary 2>/dev/null || true)
+    [ -z "$_peers_json" ] && return 1
+
+    local _self_node _rescue_peer _peer_active _peer_state
+    _self_node=$(jq -r '.self_node // empty' <<<"$_peers_json" 2>/dev/null || true)
+    _rescue_peer=$(jq -r '.recommended_heavy_peer // empty' <<<"$_peers_json" 2>/dev/null || true)
+    [ -z "$_rescue_peer" ] || [ "$_rescue_peer" = "null" ] && return 1
+    [ "${_rescue_peer,,}" = "${_self_node,,}" ] && return 1
+
+    _peer_state=$(jq -r --arg p "$_rescue_peer" '(.peers[]? | select(.node_id == $p) | .state) // "online"' <<<"$_peers_json" 2>/dev/null || echo "online")
+    _peer_active=$(jq -r --arg p "$_rescue_peer" '(.peers[]? | select(.node_id == $p) | .active_tasks_count) // 0' <<<"$_peers_json" 2>/dev/null || echo 0)
+    [ "$_peer_state" != "online" ] && return 1
+    [[ "$_peer_active" =~ ^[0-9]+$ ]] && [ "$_peer_active" -ge "${REACT_SWARM_RESCUE_MAX_PEER_LOAD:-3}" ] && return 1
+
+    _SWARM_RESCUE_ATTEMPTED=1
+    ui_warn "[CIRCUIT BREAKER -> SWARM FAILOVER] Local execution stalled ($reason). Reaching out to swarm peer '$_rescue_peer' for help..."
+    _react_trace "$workdir" "swarm_rescue_attempt" "$(jq -cn --arg peer "$_rescue_peer" --arg reason "$reason" '{peer:$peer, reason:$reason}')" 2>/dev/null || true
+
+    local _clean_goal="${rescue_goal%%<conversation_history>*}"
+    local _scratch_note=""
+    if [ -n "$session_dir" ] && [ -s "$session_dir/scratchpad.md" ]; then
+        _scratch_note=$(head -c 1500 "$session_dir/scratchpad.md" 2>/dev/null || true)
+    fi
+    local _rescue_obj="[SWARM FAILOVER RESCUE REQUEST from peer '${_self_node:-local}']
+Local failure reason: ${reason}
+
+ORIGINAL OBJECTIVE:
+${_clean_goal}
+"
+    if [ -n "$_scratch_note" ]; then
+        _rescue_obj+="
+PARTIAL FINDINGS ALREADY GATHERED BY '${_self_node:-local}':
+${_scratch_note}
+"
+    fi
+    _rescue_obj+="
+INSTRUCTIONS: Your swarm peer '${_self_node:-local}' hit a local stall or compute failure on this task. Please complete the objective cleanly using your tools and return the full final answer directly."
+
+    local _r_turns="${REACT_SWARM_RESCUE_MAX_TURNS:-200}"
+    local _r_timeout="${REACT_SWARM_RESCUE_TIMEOUT_SEC:-600}"
+    local _r_wait=$(( _r_timeout + 15 ))
+    local _del_raw="" _del_ec=0
+    _del_raw=$("$_sw_py" "$_sw_daemon" task-delegate \
+        --peer "$_rescue_peer" \
+        --objective "$_rescue_obj" \
+        --priority 80 \
+        --max-turns "$_r_turns" \
+        --timeout-sec "$_r_timeout" \
+        --wait "$_r_wait" \
+        --rescue 2>&1)
+    _del_ec=$?
+
+    if [ "$_del_ec" -eq 0 ] && jq -e '.ok == true and ((.output // .summary // "") | length > 0)' <<<"$_del_raw" >/dev/null 2>&1; then
+        local _r_exec _r_ring _r_ms _r_out _rescued_reply
+        _r_exec=$(jq -r '.executor // .peer // empty' <<<"$_del_raw" 2>/dev/null || echo "$_rescue_peer")
+        _r_ring=$(jq -r '.ring_id // "-"' <<<"$_del_raw" 2>/dev/null || echo "-")
+        _r_ms=$(jq -r '.elapsed_ms // 0' <<<"$_del_raw" 2>/dev/null || echo "0")
+        _r_out=$(jq -r '.output // .summary // empty' <<<"$_del_raw" 2>/dev/null || true)
+        _rescued_reply="[Swarm Failover Rescue · Completed by peer '${_r_exec}' on ring ${_r_ring} in ${_r_ms}ms after local ${reason}]
+
+${_r_out}"
+
+        ui_ok "[SWARM FAILOVER RESCUED] Peer '${_r_exec}' completed the task in ${_r_ms}ms!"
+        printf '%s\n' "$_rescued_reply"
+
+        if [ -n "$session_dir" ]; then
+            mkdir -p "$session_dir" 2>/dev/null || true
+            printf '%s\n' "$_rescued_reply" > "$session_dir/final_reply.txt" 2>/dev/null || true
+            echo "Swarm Failover Rescue (${_r_exec}): $_rescued_reply" >> "$session_dir/trajectory.log" 2>/dev/null || true
+            echo "Completed (Swarm Rescued)" > "$session_dir/.phase" 2>/dev/null || true
+            touch "$session_dir/.done" 2>/dev/null || true
+        fi
+        if [ -n "$hd_file" ] && [ -f "$hd_file" ]; then
+            jq '(.items[]? | select(.status != "done")).status = "done"' "$hd_file" > "${hd_file}.tmp" 2>/dev/null && mv "${hd_file}.tmp" "$hd_file" 2>/dev/null || true
+        fi
+        if [ -n "$messages_file" ] && [ -f "$messages_file" ]; then
+            jq --arg ans "$_rescued_reply" '. += [{"role": "assistant", "content": $ans}]' "$messages_file" > "${messages_file}.tmp" 2>/dev/null && mv "${messages_file}.tmp" "$messages_file" 2>/dev/null || true
+        fi
+        if [ -n "$macro_file" ] && [ -f "$macro_file" ]; then
+            jq --arg exec "$_r_exec" '.status = "SWARM_RESCUED" | .rescued_by = $exec' "$macro_file" > "${macro_file}.tmp" 2>/dev/null && mv "${macro_file}.tmp" "$macro_file" 2>/dev/null || true
+        fi
+        _rl_outcome="SWARM_RESCUED"
+        _rl_reason="rescued_by_${_r_exec}:${reason}"
+        _react_trace "$workdir" "swarm_rescue_succeeded" "$(jq -cn --arg peer "$_r_exec" --arg ring "$_r_ring" --arg reason "$reason" '{peer:$peer, ring_id:$ring, reason:$reason}')" 2>/dev/null || true
+        declare -f telemetry_task_end &>/dev/null && [ -n "$session_id" ] && telemetry_task_end "$session_id" 0 "SWARM_RESCUED" >/dev/null 2>&1 || true
+        declare -f agent_sm_transition &>/dev/null && [ -n "$session_id" ] && agent_sm_transition "$session_id" "DONE" "Swarm failover rescued by $_r_exec" 2>/dev/null || true
+        declare -f fifo_channel_close &>/dev/null && [ -n "$session_id" ] && fifo_channel_close "$session_id" 2>/dev/null || true
+        export AGENT_ACTIVE_SESSION_ID=""
+        return 0
+    fi
+
+    local _r_err
+    _r_err=$(jq -r '.error // empty' <<<"$_del_raw" 2>/dev/null || echo "${_del_raw:0:200}")
+    ui_warn "[SWARM FAILOVER] Peer '$_rescue_peer' could not rescue task (${_r_err:-exit $_del_ec}). Falling back to standard local circuit breaker."
+    _react_trace "$workdir" "swarm_rescue_failed" "$(jq -cn --arg peer "$_rescue_peer" --arg err "${_r_err:-unknown}" '{peer:$peer, error:$err}')" 2>/dev/null || true
+    return 1
+}
+
 # ── Self-Healing Circuit Breaker ─────────────────────────────────────
 _react_self_heal_circuit_breaker() {
     local session_id="${1:-}" workdir="${2:-$PWD}" session_dir="${3:-}" c_name="${4:-tool}" c_args="${5:-}" messages_file="${6:-}" macro_file="${7:-}" rep_strike="${8:-3}"
@@ -435,6 +624,9 @@ _react_self_heal_circuit_breaker() {
         _react_trace "$workdir" "circuit_healed" "$(jq -cn --arg tool "$c_name" --arg action "transition_to_synthesis" '{tool:$tool, action:$action}')"
         return 0
     elif [ "$rep_strike" -ge 4 ]; then
+        if _react_swarm_rescue_failover "$session_id" "$workdir" "$session_dir" "action_repetition_loop:$c_name" "${goal:-}" "$messages_file" "$macro_file" "${hd_file:-}"; then
+            return 76
+        fi
         ui_err "[CIRCUIT BREAKER] Action repetition ceiling breached with zero scratchpad progress. Tripping hard circuit breaker."
         _react_trip_circuit_breaker "$session_id" "$workdir" "Action repetition ceiling reached ($c_name)" "$c_name ($c_args)" "$messages_file" "$macro_file" "Repeated action with empty scratchpad"
         return 75
@@ -636,13 +828,18 @@ _react_eval_milestone_evidence() {
     fi
 
     # P2.5: one GBNF-constrained call (temperature 0.1): COMPLETE | INCOMPLETE | BLOCKED
-    # Phase 1 KV-Cache Pinning: when running inside an active ReAct loop (_LODGE_IN_TASK=1) on a
-    # single-slot primary endpoint without a separate dedicated REACT_EVAL_ENDPOINT, avoid sending
-    # out-of-band evaluator/advisor LLM prompts to ACTIVE_ENDPOINT_URL (which overwrites Slot 0's
-    # 50k-token KV cache and forces a 30s+ full re-prefill on the very next turn).
+    # Single-slot KV preservation is strictly opt-in (REACT_PRESERVE_SINGLE_SLOT_KV=1) so
+    # main-model milestone evaluation always runs at real state boundaries (mutations, turn%5,
+    # thrashing, near-ceiling) unless explicitly disabled by the operator.
     local _eval_shares_primary_slot=0
-    if [ "${_LODGE_IN_TASK:-0}" -eq 1 ] && [ "${REACT_PRESERVE_SINGLE_SLOT_KV:-1}" -eq 1 ] && [ "${REACT_FORCE_LLM_EVAL:-0}" -ne 1 ]; then
-        if [ -z "${REACT_EVAL_ENDPOINT:-}" ] || [ "${REACT_EVAL_ENDPOINT:-}" = "${ACTIVE_ENDPOINT_URL:-http://127.0.0.1:8080}" ]; then
+    if [ "${_LODGE_IN_TASK:-0}" -eq 1 ] && [ "${REACT_PRESERVE_SINGLE_SLOT_KV:-0}" -eq 1 ] && [ "${REACT_FORCE_LLM_EVAL:-0}" -ne 1 ]; then
+        local _resolved_eval_ep="${REACT_EVAL_ENDPOINT:-}"
+        if [ -z "$_resolved_eval_ep" ] && declare -f endpoints_resolve_for_objective &>/dev/null; then
+            local _r_ev=""
+            _r_ev=$(endpoints_resolve_for_objective "evaluator" 2>/dev/null || true)
+            [ -n "$_r_ev" ] && IFS='|' read -r _ _ _resolved_eval_ep _ <<< "$_r_ev"
+        fi
+        if [ -z "$_resolved_eval_ep" ] || [ "$_resolved_eval_ep" = "${ACTIVE_ENDPOINT_URL:-http://127.0.0.1:8080}" ]; then
             _eval_shares_primary_slot=1
         fi
     fi
@@ -944,15 +1141,49 @@ _react_ensure_honeydew_plan() {
         [ ! -f "$strat_script" ] && strat_script="$HOME/blue-lodge/lib/tools/honeydew_strategist.py"
         local strat_out=""
         local strat_err_log="${session_dir:-/tmp}/honeydew_strategist.err"
-        if declare -f ipc_acquire_inference_lease &>/dev/null; then
-            local _hd_wait=120
-            [ "${_task_priority:-50}" -ge "${IPC_PRIO_INTERACTIVE:-100}" ] && _hd_wait=15
-            ipc_acquire_inference_lease "${_task_priority:-50}" "${session_id:-task_$$}" "$_hd_wait" 2>/dev/null || true
+        local _hd_deferred="false"
+        local _hd_det_matched=0
+
+        # 0ms deterministic fast-path (escalation, pr_review, memory_recall, module, explicit_steps):
+        # never block on a GPU inference lease when no LLM call is needed.
+        if [ -f "$strat_script" ]; then
+            local _det_out=""
+            _det_out=$(python3 "$strat_script" --deterministic-only "$clean_task" 2>>"$strat_err_log" || true)
+            if echo "$_det_out" | jq -e 'type == "object" and (.items | type == "array") and ((.items | length) > 0)' >/dev/null 2>&1; then
+                strat_out="$_det_out"
+                _hd_det_matched=1
+            fi
         fi
-        [ -f "$strat_script" ] && strat_out=$(python3 "$strat_script" "$clean_task" "$ep_url" 2>>"$strat_err_log" || true)
-        if declare -f ipc_release_inference_lease &>/dev/null; then
-            ipc_release_inference_lease "${session_id:-task_$$}" 2>/dev/null || true
+
+        if [ "$_hd_det_matched" -eq 0 ]; then
+            local _hd_got_lease=1
+            if declare -f ipc_acquire_inference_lease &>/dev/null; then
+                local _hd_wait=120
+                [ "${_task_priority:-50}" -ge "${IPC_PRIO_INTERACTIVE:-100}" ] && _hd_wait=15
+                if [ "${SWARM_EXECUTION_CLASS:-}" = "failback" ]; then
+                    _hd_wait="${SWARM_FAILBACK_WAIT_SEC:-15}"
+                    [ "$_hd_wait" -gt 15 ] 2>/dev/null && _hd_wait=15
+                fi
+                [ -n "${session_dir:-}" ] && [ -d "$session_dir" ] && date +%s > "$session_dir/.waiting_for_lease" 2>/dev/null || true
+                if ! ipc_acquire_inference_lease "${_task_priority:-50}" "${session_id:-task_$$}" "$_hd_wait" 2>/dev/null; then
+                    _hd_got_lease=0
+                fi
+                [ -n "${session_dir:-}" ] && rm -f "$session_dir/.waiting_for_lease" 2>/dev/null || true
+            fi
+            if [ "$_hd_got_lease" -eq 1 ] && [ -f "$strat_script" ]; then
+                strat_out=$(python3 "$strat_script" "$clean_task" "$ep_url" 2>>"$strat_err_log" || true)
+            elif [ "$_hd_got_lease" -eq 0 ] && [ -f "$strat_script" ]; then
+                # GPU lease was busy pre-loop: build a context-aware heuristic plan immediately
+                # and mark deferred_llm_plan=true so Turn 1 upgrades to a bespoke LLM DAG the
+                # moment Turn 1 acquires the cooperative GPU lease.
+                _hd_deferred="true"
+                strat_out=$(python3 "$strat_script" --no-llm --deferred "$clean_task" 2>>"$strat_err_log" || true)
+            fi
+            if [ "$_hd_got_lease" -eq 1 ] && declare -f ipc_release_inference_lease &>/dev/null; then
+                ipc_release_inference_lease "${session_id:-task_$$}" 2>/dev/null || true
+            fi
         fi
+
         local strat_type="ops" strat_source="heuristic"
         if echo "$strat_out" | jq -e 'type == "object" and .items' >/dev/null 2>&1; then
             strat_type=$(echo "$strat_out" | jq -r '.task_type // "ops"')
@@ -963,14 +1194,28 @@ _react_ensure_honeydew_plan() {
             strat_type=$(echo "$strat_out" | jq -r '.[0].task_type // "ops"')
         fi
         local items_len=$(echo "$items_json" | jq 'length' 2>/dev/null || echo 0)
-        if [ "$items_len" -ge 1 ] && [ "$strat_type" = "chat" ]; then
+        [[ "${items_len:-}" =~ ^[0-9]+$ ]] || items_len=0
+        if [ "${SWARM_CURIOSITY_EXPLORE:-0}" = "1" ] && { [ "$strat_type" = "chat" ] || [ "$items_len" -lt 2 ]; }; then
+            strat_type="research"
+            strat_source="curiosity_explore"
+            local _cur_fallback=""
+            [ -f "$strat_script" ] && _cur_fallback=$(python3 "$strat_script" --no-llm "$clean_task" 2>>"$strat_err_log" | jq -c '.items // empty' 2>/dev/null || true)
+            if [ -n "$_cur_fallback" ] && [ "$(echo "$_cur_fallback" | jq 'length' 2>/dev/null || echo 0)" -ge 2 ]; then
+                items_json="$_cur_fallback"
+            else
+                items_json='[{"id": 1, "task": "Investigate the peer topic openly using recall, codebase, data, or web tools to gather primary evidence", "status": "pending", "tier": 1, "depends_on": [], "endpoint_tier": 1, "retry_count": 0, "task_type": "research"}, {"id": 2, "task": "Cross-check findings, stress-test assumptions, and follow promising leads empirically", "status": "pending", "tier": 2, "depends_on": [1], "endpoint_tier": 1, "retry_count": 0, "task_type": "research"}, {"id": 3, "task": "Synthesize your grounded peer response in clean markdown ending with [DIALOGUE_ACTION: reply|close|ack]", "status": "pending", "tier": 3, "depends_on": [2], "endpoint_tier": 1, "retry_count": 0, "task_type": "research"}]'
+            fi
+            ui_dim "  ✓ Curiosity exploration workflow enabled (3-stage Investigate -> Verify -> Synthesize DAG, source: $strat_source, deferred_llm: $_hd_deferred)"
+        elif [ "$_hd_deferred" = "true" ] && [ "$items_len" -ge 1 ]; then
+            ui_dim "  ✓ Pre-Loop Strategist built $items_len context-aware interim milestones (type: $strat_type, source: $strat_source — will upgrade via LLM on Turn 1 lease)"
+        elif [ "$items_len" -ge 1 ] && [ "$strat_type" = "chat" ]; then
             ui_dim "  ✓ Pre-Loop Strategist generated conversational milestone (type: chat, source: $strat_source)"
         elif [ "$items_len" -ge 2 ]; then
             ui_dim "  ✓ Pre-Loop Strategist generated $items_len bespoke DAG milestones (type: $strat_type, source: $strat_source)"
         else
             items_json='[{"id": 1, "task": "Execute targeted action to fulfill the objective", "status": "pending", "tier": 1, "depends_on": [], "endpoint_tier": 1, "retry_count": 0, "task_type": "'"$strat_type"'"}, {"id": 2, "task": "Synthesize results and deliver final response to operator", "status": "pending", "tier": 2, "depends_on": [1], "endpoint_tier": 1, "retry_count": 0, "task_type": "'"$strat_type"'"}]'
         fi
-        jq -n --arg task "$clean_task" --arg type "$strat_type" --argjson items "$items_json" '{"primary_task": $task, "task_type": $type, "items": $items}' > "$hd_file" 2>/dev/null || true
+        jq -n --arg task "$clean_task" --arg type "$strat_type" --arg source "$strat_source" --argjson deferred "$_hd_deferred" --argjson items "$items_json" '{"primary_task": $task, "task_type": $type, "source": $source, "deferred_llm_plan": $deferred, "items": $items}' > "$hd_file" 2>/dev/null || true
         if [ -z "${GEORGE_PARENT_TASK_ID:-}" ]; then
             cp -f "$hd_file" "$gdir/honeydew.json" 2>/dev/null || true
         fi
@@ -1033,7 +1278,9 @@ _react_is_final_synthesis_step() {
 
 _react_synthesis_directive() {
     local step_label="${1:-Synthesize Final Deliverable}"
-    if [ "${_DISCORD_IN_SESSION:-0}" = "1" ]; then
+    if [ "${SWARM_CURIOSITY_EXPLORE:-0}" = "1" ]; then
+        printf '%s' "Your initial exploration milestones are satisfied [✓], though you still have plenty of tool turns if you want to verify another lead. When ready, write your grounded peer reply directly in clean markdown ending with [DIALOGUE_ACTION: reply|close|ack]. Your final markdown response is automatically signed and delivered to your peer over mTLS MQTT — do NOT call swarm_message, milestone_complete, or task_complete."
+    elif [ "${_DISCORD_IN_SESSION:-0}" = "1" ]; then
         printf '%s' "All action/inspection milestones are satisfied [✓]. Write your reply to @${_DISCORD_CURRENT_AUTHOR:-the user} itself — the actual answer or report they asked for, directly in Discord markdown. Your plain-text response at the end of your turn is posted to this channel automatically and completes ${step_label} — do NOT call milestone_complete or task_complete, and do NOT use discord_send for your final reply (only use discord_send if you still have more tool calls to run and need to post a brief mid-task status update first). Do not include 'I sent…' or 'What I did:' meta-narration."
     else
         printf '%s' "All action/inspection milestones are satisfied [✓]. Synthesize your final deliverable and present your findings directly in clean markdown. Do NOT call milestone_complete or task_complete — emitting your markdown response completes the task."
@@ -1049,7 +1296,13 @@ _react_advance_honeydew_plan() {
     if [ "$action_name" = "discord_send" ] && [ "${_discord_nudge_turn:-0}" -eq "${turn:-0}" ] && [ "${turn:-0}" -gt 0 ]; then
         return 0
     fi
-    local pending_id=$(jq -r '[.items[] | select(.status != "done")][0].id // empty' "$hd_file" 2>/dev/null)
+    # Respect DAG depends_on barrier: pick the first ready (unblocked) pending step
+    local pending_id
+    pending_id=$(jq -r '
+        ([.items[]? | select(.status == "done") | .id]) as $done
+        | ([.items[]? | select(.status != "done" and (((.depends_on // []) - $done) | length == 0))][0].id
+           // [.items[]? | select(.status != "done")][0].id // empty)
+    ' "$hd_file" 2>/dev/null)
     [ -z "$pending_id" ] && return 0
     local pending_task=$(jq -r --argjson pid "$pending_id" '.items[] | select(.id == $pid) | .task // empty' "$hd_file" 2>/dev/null)
     local l_task="${pending_task,,}" l_args="${action_args,,}" should_advance=0
@@ -1058,7 +1311,39 @@ _react_advance_honeydew_plan() {
         local st_low="${1,,}"
         if [[ "$action_name" =~ ^(milestone_complete|task_complete|end_turn)$ ]]; then
             return 0
-        elif [[ "$action_name" =~ ^(vision_analyze|reverse_image_search|sdr_query|sdr_listen|recall_search|journal_read|memory_get_section|memory_read_soul)$ ]] && echo "$st_low" | grep -qiE '(sdr_query|sdr_listen|vision_analyze|recall_search|journal_read|memory_|\b(inspect|analyze|examine|describe|identify|view|check|look|image|photo|picture|attachment|visual|sdr|radio|scanner|talkgroup|unit|dispatch|audio|m4a|query|stat|recall|remember|memory|memories|journal|person|wife|spouse|family|household|record|history)\b)'; then
+        fi
+
+        # Explicit named-tool guard: if a milestone explicitly names specific snake_case tools
+        # (e.g., hunt_render_map, hunt_weather, swarm_delegate_task, discord_dm), do not let an
+        # unrelated tool auto-advance it unless the invoked tool (or bash_exec invoking it) matches.
+        local _named_tools
+        _named_tools=$(echo "$st_low" | grep -oE '\b(hunt|swarm|discord|tyler|crypto|sdr|google_home|gitea|subagent|file|code|web|searxng|arxiv|research|train|hub|phytology|vision)_[a-z0-9_]+\b' | sort -u || true)
+        if [ -n "$_named_tools" ]; then
+            local _nt_cnt=0 _nt_hit=0 _nt
+            while IFS= read -r _nt; do
+                [ -z "$_nt" ] && continue
+                _nt_cnt=$((_nt_cnt + 1))
+                if [ "$action_name" = "$_nt" ] || { [ "$action_name" = "bash_exec" ] && [[ "$l_args" == *"$_nt"* ]]; }; then
+                    _nt_hit=1
+                fi
+            done <<< "$_named_tools"
+            # Unrelated tool cannot auto-advance a step that names explicit tools;
+            # multi-tool steps (e.g. "using hunt_weather, hunt_topo, and hunt_routes" or
+            # "using vision_analyze and hunt_render_map") require milestone_complete / evaluator.
+            if [ "$_nt_hit" -eq 0 ] || [ "$_nt_cnt" -ge 2 ]; then
+                return 1
+            fi
+        fi
+
+        if [[ "$action_name" =~ ^(vision_analyze|reverse_image_search)$ ]] && echo "$st_low" | grep -qiE '(vision_analyze|reverse_image_search|\b(image|photo|picture|attachment|visual|screenshot|critique|inspect.*render|inspect.*map)\b)' && ! echo "$st_low" | grep -qiE '\b(generate|render|create|write|build|implement|patch|edit|sketch)\b'; then
+            return 0
+        elif [[ "$action_name" =~ ^(sdr_query|sdr_listen)$ ]] && echo "$st_low" | grep -qiE '(sdr_query|sdr_listen|\b(sdr|radio|scanner|talkgroup|unit|dispatch|audio|m4a|p25)\b)'; then
+            return 0
+        elif [[ "$action_name" =~ ^(recall_search|journal_read|memory_get_section|memory_read_soul)$ ]] && echo "$st_low" | grep -qiE '(recall_search|journal_read|memory_|\b(recall|remember|memory|memories|journal|person|wife|spouse|family|household|record|history)\b)' && ! echo "$st_low" | grep -qiE '\b(generate|render|create|write|build|implement|exchange|send|dm|test|verify|mqtt|swarm|map|retrieve|weather|terrain|route)\b'; then
+            return 0
+        elif [[ "$action_name" =~ ^(swarm_delegate_task|swarm_message|swarm_web_search|swarm_sync_peer)$ ]] && echo "$st_low" | grep -qiE '(swarm_|mqtt|\bswarm\b|\bpeer\b|\bexchange\b|\bdelegate\b|\bsync\b)'; then
+            return 0
+        elif [[ "$action_name" == "swarm_peers" ]] && echo "$st_low" | grep -qiE '(swarm_peers|\bpeer registry\b|\bcompare.*speed\b|\blist.*peers\b|\binspect.*swarm\b)' && ! echo "$st_low" | grep -qiE '\b(exchange|delegate|send|dm|sync|search)\b'; then
             return 0
         elif [[ "$action_name" =~ ^(crypto_review|crypto_journal|wallet_status|wallet_balances)$ ]] && echo "$st_low" | grep -qiE '\b(review|wallet|balance|portfolio|state|position|inventory|treasury|inspect|check|journal|gate|markout|telemetry|audit|evaluat)\b'; then
             return 0
@@ -1091,9 +1376,13 @@ _react_advance_honeydew_plan() {
             ([[ "$action_name" =~ discord_send|discord_dm|operator_notify|operator_ask ]] || ([[ "$action_name" == "bash_exec" ]] && [[ "$l_args" =~ (discord_send|discord_dm|curl.*discord) ]] && ! [[ "$l_args" =~ ^[[:space:]]*\"?(ls|cat|head|tail|grep|find)[[:space:]] ]])) && return 0
         elif echo "$st_low" | grep -qiE '\b(system status|service status|diagnostics?|phytology|living tissue|system vitals|engine health)\b'; then
             ([[ "$action_name" =~ phytology|service_manage|vitals_manage ]] || [[ "$l_args" =~ status|audit|cache-status|fitness ]]) && return 0
-        elif echo "$st_low" | grep -qiE '\b(verify|test|harness|syntax|regression)\b' && ! echo "$st_low" | grep -qiE '\b(search|download|extract|literature|synthesize)\b'; then
-            [[ "$action_name" =~ bash_exec|test|code_validate ]] && [[ "$l_args" =~ test|check|cargo|pytest|make|npm|bash\ -n ]] && return 0
-        elif [[ "$action_name" =~ ^(file_read|file_grep|code_symbol_read|code_symbol_get|code_outline|dir_list)$ ]] && echo "$st_low" | grep -qiE '\b(inspect|read|locate|examine|view)\b' && ! echo "$st_low" | grep -qiE '\b(update|edit|modify|patch|write|create|implement|add|fix|refactor|run|execute|test)\b'; then
+        elif echo "$st_low" | grep -qiE '\b(verify|test|harness|syntax|regression)\b' && ! echo "$st_low" | grep -qiE '\b(search|download|extract|literature|synthesize|mqtt|swarm|discord|exchange|map|weather)\b'; then
+            if [[ "$action_name" =~ ^(project_test|code_validate)$ ]]; then
+                return 0
+            elif [[ "$action_name" == "bash_exec" ]] && [[ "$l_args" =~ (pytest|cargo[[:space:]]+(test|check)|npm[[:space:]]+test|make[[:space:]]+(test|check)|bash[[:space:]]+-n|tests/test_|py_compile|shellcheck|go[[:space:]]+test|unittest) ]]; then
+                return 0
+            fi
+        elif [[ "$action_name" =~ ^(file_read|file_grep|code_symbol_read|code_symbol_get|code_outline|dir_list)$ ]] && echo "$st_low" | grep -qiE '\b(inspect|read|locate|examine|view)\b' && ! echo "$st_low" | grep -qiE '\b(update|edit|modify|patch|write|create|implement|add|fix|refactor|run|running|execut[a-z]*|test[a-z]*|reproduc[a-z]*|tail[a-z]*|confirm[a-z]*|verif[a-z]*|command|pytest|cargo|bash|commit)\b'; then
             local _mentioned_file
             _mentioned_file=$(echo "$st_low" | grep -oE '[a-z0-9_.-]+\.(py|sh|rs|json|jsonld|md|toml|yaml|yml|js|ts|sql|conf)' | head -n 1 || true)
             if [ -z "$_mentioned_file" ] || [[ "$l_args" == *"$_mentioned_file"* ]]; then
@@ -1113,12 +1402,17 @@ _react_advance_honeydew_plan() {
         should_advance=1
     fi
 
-    # Out-of-order milestone completion: if the agent executed a deterministic step
-    # (e.g. stock_quote.sh or discord_send) while an earlier read/verification step was
-    # still marked pending, advance the matching pending step (and any satisfied upstream
-    # read/research/synthesis steps when terminal delivery occurs).
+    # Out-of-order milestone completion (STRICT DAG BARRIER):
+    # Only consider other pending steps whose depends_on prerequisites are ALL already done
+    # (true parallel-wave siblings), OR explicit terminal delivery tools (discord_send/discord_dm/operator_notify).
+    # Blocked downstream steps (depends_on contains any non-done ID) MUST NEVER be marked done early!
     if [ "$should_advance" -eq 0 ] && ! [[ "$action_name" =~ ^(milestone_complete|task_complete|end_turn)$ ]]; then
-        local _cand_id _cand_task
+        local _cand_id _cand_task _cand_query
+        if [[ "$action_name" =~ ^(discord_send|discord_dm|operator_ask|operator_notify)$ ]]; then
+            _cand_query='.items[]? | select(.status != "done") | "\(.id)\t\(.task)"'
+        else
+            _cand_query='([.items[]? | select(.status == "done") | .id]) as $done | .items[]? | select(.status != "done" and (((.depends_on // []) - $done) | length == 0)) | "\(.id)\t\(.task)"'
+        fi
         while IFS=$'\t' read -r _cand_id _cand_task; do
             [ -z "$_cand_id" ] || [ "$_cand_id" = "$pending_id" ] && continue
             if _react_step_matches_tool "$_cand_task"; then
@@ -1128,7 +1422,7 @@ _react_advance_honeydew_plan() {
                 should_advance=1
                 break
             fi
-        done < <(jq -r '.items[]? | select(.status != "done") | "\(.id)\t\(.task)"' "$hd_file" 2>/dev/null)
+        done < <(jq -r "$_cand_query" "$hd_file" 2>/dev/null)
     fi
 
     # 3. Deterministic physical file evidence check for retrieval/download milestones
@@ -1176,9 +1470,11 @@ _react_scope_tools_for_step() {
     # 1. Inviolable Bedrock Meta-Tools
     # These must NEVER be stripped out by milestone scoping to prevent grammar logit collapse.
     # ask_operator is included ONLY when an interactive operator is present (Discord or REPL).
-    local bedrock_meta="^(tool_search|slash_command_exec|milestone_complete|task_complete|end_turn|bash_exec|web_fetch|recall_search|journal_read|journal_record|memory_get_section|memory_update_section|memory_append_section)"
+    # swarm_* tools are included here so trusted profiles that mounted them never lose them mid-run
+    # (restricted profiles like social_untrusted never mount them in all_tools_json, so they remain isolated).
+    local bedrock_meta="^(tool_search|slash_command_exec|milestone_complete|task_complete|end_turn|bash_exec|web_fetch|recall_search|journal_read|journal_record|memory_get_section|memory_update_section|memory_append_section|swarm_peers|swarm_web_search|swarm_delegate_task|swarm_task_status|swarm_task_await|swarm_message|swarm_sync_peer)"
     if declare -f is_interactive_operator_session &>/dev/null && is_interactive_operator_session; then
-        bedrock_meta="^(tool_search|slash_command_exec|ask_operator|milestone_complete|task_complete|end_turn|bash_exec|web_fetch|recall_search|journal_read|journal_record|memory_get_section|memory_update_section|memory_append_section)"
+        bedrock_meta="^(tool_search|slash_command_exec|ask_operator|milestone_complete|task_complete|end_turn|bash_exec|web_fetch|recall_search|journal_read|journal_record|memory_get_section|memory_update_section|memory_append_section|swarm_peers|swarm_web_search|swarm_delegate_task|swarm_task_status|swarm_task_await|swarm_message|swarm_sync_peer)"
     else
         all_tools_json=$(echo "$all_tools_json" | jq '[.[] | select(.function.name != "ask_operator")]' 2>/dev/null || echo "$all_tools_json")
     fi
@@ -1219,6 +1515,9 @@ _react_scope_tools_for_step() {
         fi
         if [ -n "$pat" ] && echo "$_goal_and_ctx" | grep -qiE 'kali|tyler|nmap|tshark|arp-scan|upnp|unknown device|suspicious device|lan|google home|kitchen display|bedroom|speaker|broadcast|announce'; then
             pat="${pat%\)\$}|tyler_.*|google_home_.*)$"
+        fi
+        if [ -n "$pat" ] && echo "$_goal_and_ctx" | grep -qiE 'swarm|peer|delegate|ring|hiram|george|offload|mqtt'; then
+            pat="${pat%\)\$}|swarm_.*)$"
         fi
     fi
 
@@ -1312,7 +1611,7 @@ PY
     # In a live Discord conversation George must always be able to talk to the channel
     # (progress notes, partial answers, edits) and inspect media whatever milestone is active.
     if [ -n "$pat" ] && [ "${_DISCORD_IN_SESSION:-0}" = "1" ]; then
-        pat="${pat%\)\$}|discord_send|discord_edit|discord_send_file|artifact_publish|tool_forge|venv_pkg_install|vision_analyze|reverse_image_search|pdf_read|file_read|sdr_query|sdr_listen|tyler_.*|google_home_.*)$"
+        pat="${pat%\)\$}|discord_send|discord_edit|discord_send_file|artifact_publish|tool_forge|venv_pkg_install|vision_analyze|reverse_image_search|pdf_read|file_read|sdr_query|sdr_listen|tyler_.*|google_home_.*|swarm_.*)$"
     fi
 
     # 3. Dynamic Tool Search Preservation:
@@ -1547,6 +1846,10 @@ _react_handle_failure_streak() {
             _react_steer "[CIRCUIT ADVISORY: $thrashing_target_streak research requests have failed, but on distinct sources. Proceed with the data you already have, vary your queries, or synthesize partial findings instead of re-issuing failed requests.]" "$messages_file"
         else
             thrashing_fail_hash="$_fail_a_hash"
+            if [ "$fail_cls" != "REPUTATION_CAPABILITY_DEFICIT" ] && _react_swarm_rescue_failover "${session_id:-default}" "${workdir:-.}" "${session_dir:-}" "persistent_tool_failure:${fail_cls}:${c_name}" "${goal:-}" "$messages_file" "$macro_file" "${hd_file:-}"; then
+                tool_exhausted=2
+                return 0
+            fi
             ui_err "Hard capability ceiling reached: $thrashing_target_streak consecutive unyielding tool failures ($c_name). Tripping breaker and preserving incident."
             _react_trip_circuit_breaker "${session_id:-default}" "${workdir:-.}" "Persistent tool failure on $c_name reached strike ceiling" "$c_name ($c_args)" "$messages_file" "$macro_file" "${resp_content:0:500}"
             export AGENT_ACTIVE_SESSION_ID=""
@@ -1852,7 +2155,11 @@ _react_execute_single_tool_step() {
     if [ "$rep_strike" -ge 3 ]; then
         local heal_ec=0
         _react_self_heal_circuit_breaker "$session_id" "$workdir" "$session_dir" "$c_name" "$c_args" "$messages_file" "$macro_file" "$rep_strike"; heal_ec=$?
-        [ "$heal_ec" -ne 0 ] && { export AGENT_ACTIVE_SESSION_ID=""; return "$heal_ec"; }
+        if [ "$heal_ec" -eq 76 ]; then
+            tool_exhausted=2; return 0
+        elif [ "$heal_ec" -ne 0 ]; then
+            export AGENT_ACTIVE_SESSION_ID=""; return "$heal_ec"
+        fi
     elif [ "$rep_strike" -eq 1 ]; then
         local rep_adv="[CIRCUIT ADVISORY: Action '$c_name' was already executed. Repeating identical actions or oscillating cycles without parameter changes is strictly prohibited. Modify your parameters or select an alternative tool.]"
         jq --arg a "$rep_adv" '. += [{"role": "user", "content": $a}]' "$messages_file" > "${messages_file}.tmp" && mv "${messages_file}.tmp" "$messages_file"
@@ -1983,7 +2290,10 @@ _react_execute_single_tool_step() {
 
 react_run() {
     export _LODGE_IN_TASK=1
+    local _REACT_SIGNALLED="" _REACT_YIELDED=0 _REACT_CLEANED=0
     _react_session_cleanup() {
+        [ "${_REACT_CLEANED:-0}" -eq 1 ] && return 0
+        _REACT_CLEANED=1
         _react_ledger_close
         export _LODGE_IN_TASK=0
         stty sane 2>/dev/null || true
@@ -1991,28 +2301,63 @@ react_run() {
         declare -f ipc_release_inference_lease &>/dev/null && ipc_release_inference_lease "${session_id:-task_$$}" 2>/dev/null || true
         declare -f ipc_channel_close &>/dev/null && ipc_channel_close "${session_id:-}" 2>/dev/null || true
         _react_heartbeat_ticker_stop "${session_dir:-}"
+        local _final_sub_status="COMPLETED"
+        local _final_macro_status=""
         if [ -n "${session_dir:-}" ] && [ -d "$session_dir" ]; then
+            rm -f "$session_dir/.waiting_for_lease" 2>/dev/null || true
             [ ! -f "$session_dir/.done" ] && touch "$session_dir/.done" 2>/dev/null || true
-            if [ -f "$session_dir/.phase" ] && ! grep -qiE 'complete|done|halt|abort|fail' "$session_dir/.phase" 2>/dev/null; then
-                echo "Completed" > "$session_dir/.phase" 2>/dev/null || true
+            if [ "${_REACT_YIELDED:-0}" -eq 1 ] || [ -f "$session_dir/.yielded_to_origin" ]; then
+                echo "Yielded (Preempted)" > "$session_dir/.phase" 2>/dev/null || true
+                _final_sub_status="YIELDED"
+                _final_macro_status="YIELDED_TO_ORIGIN"
+            elif [ -n "${_REACT_SIGNALLED:-}" ]; then
+                echo "Interrupted (${_REACT_SIGNALLED})" > "$session_dir/.phase" 2>/dev/null || true
+                _final_sub_status="INTERRUPTED"
+                _final_macro_status="INTERRUPTED"
+            elif [ -f "$session_dir/.phase" ] && ! grep -qiE 'complete|done|halt|abort|fail|interrupt|yield' "$session_dir/.phase" 2>/dev/null; then
+                if [ -f "$session_dir/final_reply.txt" ] || [ "${_rl_outcome:-}" = "COMPLETED" ]; then
+                    echo "Completed" > "$session_dir/.phase" 2>/dev/null || true
+                else
+                    echo "Interrupted (incomplete)" > "$session_dir/.phase" 2>/dev/null || true
+                    _final_sub_status="INTERRUPTED"
+                    _final_macro_status="INTERRUPTED"
+                fi
+            fi
+            if [ -n "$_final_macro_status" ] && [ -f "$session_dir/macro_memory.json" ]; then
+                local _tmp_mm="$session_dir/macro_memory.json.tmp.$$"
+                jq --arg st "$_final_macro_status" 'if .status == "IN_PROGRESS" then .status = $st else . end' \
+                    "$session_dir/macro_memory.json" > "$_tmp_mm" 2>/dev/null && mv "$_tmp_mm" "$session_dir/macro_memory.json" 2>/dev/null || rm -f "$_tmp_mm" 2>/dev/null || true
             fi
         fi
         if [ -n "${session_id:-}" ] && [ -f "${GEORGE_DIR:-$LODGE_DIR/.george}/subagents.json" ]; then
             local _sub_reg="${GEORGE_DIR:-$LODGE_DIR/.george}/subagents.json"
             local _tmp_sub="${_sub_reg}.tmp.$$"
-            jq --arg id "$session_id" \
-               'map(if .id == $id and .status == "RUNNING" then .status = "COMPLETED" | .updated_at = (now | todate) else . end)' \
+            jq --arg id "$session_id" --arg st "$_final_sub_status" \
+               'map(if .id == $id and .status == "RUNNING" then .status = $st | .updated_at = (now | todate) else . end)' \
                "$_sub_reg" > "$_tmp_sub" 2>/dev/null && mv "$_tmp_sub" "$_sub_reg"
         fi
     }
+    _react_signal_trap() {
+        local _sig="${1:-TERM}" _code="${2:-143}"
+        _REACT_SIGNALLED="$_sig"
+        _react_session_cleanup
+        trap - INT TERM HUP RETURN 2>/dev/null || true
+        exit "$_code"
+    }
     trap '_react_session_cleanup' RETURN 2>/dev/null || true
-    trap '_react_session_cleanup' INT TERM HUP 2>/dev/null || true
+    trap '_react_signal_trap INT 130' INT 2>/dev/null || true
+    trap '_react_signal_trap TERM 143' TERM 2>/dev/null || true
+    trap '_react_signal_trap HUP 129' HUP 2>/dev/null || true
     local goal="$1" workdir="${2:-$PWD}" max_turns="${3:-${AGENT_MAX_TURNS:-${AGENT_MAX_MILESTONES:-200}}}"
     local agent_temp="${AGENT_LLM_TEMPERATURE:-1.0}" tool_filter="${6:-${REACT_TOOL_FILTER:-}}" mode="${8:-${AGENT_MODE:-standard}}"
 
     # Determine FIFO inference priority
+    # Delegated MQTT Swarm tasks MUST keep their explicit AGENT_IPC_PRIORITY (never promoted to
+    # P100 interactive just because interactive.lock exists on the host).
     local _task_priority="${IPC_PRIO_CRON:-50}"
-    if [ "${_DISCORD_IN_SESSION:-0}" = "1" ] || [ "${GEORGE_WEB_INTERACTIVE:-0}" = "1" ] || [ -t 0 ] || [ -f "${GEORGE_DIR:-$LODGE_DIR/.george}/interactive.lock" ] || [[ "$(ps -o comm= -p "${PPID:-0}" 2>/dev/null)" == *george-web* ]]; then
+    if [ -n "${SWARM_DELEGATED_BY:-}" ] && [[ "${AGENT_IPC_PRIORITY:-}" =~ ^[0-9]+$ ]]; then
+        _task_priority="$AGENT_IPC_PRIORITY"
+    elif [ "${_DISCORD_IN_SESSION:-0}" = "1" ] || [ "${GEORGE_WEB_INTERACTIVE:-0}" = "1" ] || [ -t 0 ] || [ -f "${GEORGE_DIR:-$LODGE_DIR/.george}/interactive.lock" ] || [[ "$(ps -o comm= -p "${PPID:-0}" 2>/dev/null)" == *george-web* ]]; then
         _task_priority="${IPC_PRIO_INTERACTIVE:-100}"
     elif [[ "${AGENT_IPC_PRIORITY:-}" =~ ^[0-9]+$ ]]; then
         _task_priority="$AGENT_IPC_PRIORITY"
@@ -2032,7 +2377,14 @@ react_run() {
     [[ "$tool_filter" =~ ^(worker|sandbox_worker|worker_research)$ ]] && mode="worker"
 
     [ -z "$goal" ] && { ui_err "Task description required."; return 1; }
+    local _SWARM_RESCUE_ATTEMPTED=0
     if ! endpoints_cascade; then
+        local _early_sid="${REACT_SESSION_ID:-${7:-}}"
+        local _early_sdir=""
+        [ -n "$_early_sid" ] && _early_sdir="${workdir}/.george/workspaces/${_early_sid}"
+        if _react_swarm_rescue_failover "${_early_sid:-early_rescue}" "$workdir" "$_early_sdir" "local_inference_unavailable" "$goal" "" "" ""; then
+            return 0
+        fi
         ui_err "No active inference endpoints available. Check endpoints.conf or start a backend."; return 1
     fi
 
@@ -2181,7 +2533,7 @@ react_run() {
     ui_dim "Assembling context pipeline and native tool registry..."
     local sys_prompt=$(context_engine_build "$goal" "$workdir" "$ACTIVE_TIER" "${tool_filter:-default}")
     local active_tools_file="$session_dir/active_tools.json" tools_schema=""
-    if declare -f native_tools_resolve_profile &>/dev/null; then tools_schema=$(native_tools_resolve_profile "${tool_filter:-default}" "${goal} ${REACT_CONVERSATION_HISTORY:-}")
+    if declare -f native_tools_resolve_profile &>/dev/null; then tools_schema=$(native_tools_resolve_profile "${tool_filter:-default}" "${goal}")
     elif declare -f native_tools_get_schemas &>/dev/null; then tools_schema=$(native_tools_get_schemas "$tool_filter")
     else tools_schema=$(native_tools_get_all_schemas)
     fi
@@ -2359,12 +2711,16 @@ react_run() {
             fi
         fi
 
+        # Drain any completed async swarm task results delivered while this session was running
+        _react_drain_swarm_results_inbox "$session_dir" "$messages_file"
+
         local pending_tool_steps=0
         if [ -f "$hd_file" ]; then
             pending_tool_steps=$(_react_pending_action_steps "$hd_file")
         fi
         local last_role=$(jq -r '.[-1].role // empty' "$messages_file" 2>/dev/null)
         if [ "$pending_tool_steps" -eq 0 ] && [ "$last_role" = "tool" ] && [ -z "${_final_adv_sent:-}" ] \
+           && ! { [ "${SWARM_CURIOSITY_EXPLORE:-0}" = "1" ] && [ "${turn:-1}" -le 3 ]; } \
            && ! { [ "${last_invoked_tool:-}" = "discord_send" ] && [ "${_discord_nudge_turn:-0}" -eq $((turn - 1)) ]; }; then
             _final_adv_sent=1
             local final_adv="[HONEYDEW PROGRESS: $(_react_synthesis_directive "$current_hd_step")]"
@@ -2576,15 +2932,109 @@ react_run() {
         declare -f ui_prefill_ticker_start &>/dev/null && ui_prefill_ticker_start "$session_dir"
         local stream_err_file="$session_dir/stream_err_turn_${turn}.log"
         if declare -f ipc_acquire_inference_lease &>/dev/null; then
-            local _lease_tries=0 _max_lease_tries=90 _turn_lease_wait=180
-            [ "$_task_priority" -ge "${IPC_PRIO_INTERACTIVE:-100}" ] && _turn_lease_wait=15
-            while ! ipc_acquire_inference_lease "$_task_priority" "${session_id:-task_$$}" "$_turn_lease_wait" 2>/dev/null; do
+            local _lease_tries=0 _max_lease_tries=90 _turn_lease_wait=180 _got_lease=0
+            local _exec_class="${SWARM_EXECUTION_CLASS:-}"
+            if [ "$_task_priority" -ge "${IPC_PRIO_INTERACTIVE:-100}" ]; then
+                _turn_lease_wait=15; _max_lease_tries=1
+            elif [ "$_exec_class" = "failback" ]; then
+                _turn_lease_wait="${SWARM_FAILBACK_WAIT_SEC:-30}"; _max_lease_tries=1
+            elif [ "$_exec_class" = "serial_wait" ]; then
+                _turn_lease_wait=60; _max_lease_tries="${SWARM_SERIAL_LEASE_TRIES:-120}"
+            fi
+            date +%s > "$session_dir/.waiting_for_lease" 2>/dev/null || true
+            while true; do
+                if ipc_acquire_inference_lease "$_task_priority" "${session_id:-task_$$}" "$_turn_lease_wait" 2>/dev/null; then
+                    _got_lease=1
+                    break
+                fi
                 _lease_tries=$((_lease_tries + 1))
                 [ "$_task_priority" -ge "${IPC_PRIO_INTERACTIVE:-100}" ] && break
                 [ "$_lease_tries" -ge "$_max_lease_tries" ] && break
-                [ "$_lease_tries" -eq 1 ] && ui_dim "  [lease] Waiting for higher-priority GPU inference task to finish (priority: $_task_priority)..."
+                if [ "$_lease_tries" -eq 1 ]; then
+                    ui_dim "  [lease] Waiting cooperatively in FIFO queue for GPU inference lease (priority: $_task_priority, class: ${_exec_class:-local})..."
+                    echo "Queued (FIFO GPU Wait · Turn $turn)" > "$session_dir/.phase" 2>/dev/null || true
+                fi
+                date +%s > "$session_dir/.waiting_for_lease" 2>/dev/null || true
                 sleep 2
             done
+            rm -f "$session_dir/.waiting_for_lease" 2>/dev/null || true
+            if [ "$_got_lease" -eq 0 ]; then
+                if [ "$_exec_class" = "failback" ]; then
+                    ui_warn "  [lease] Higher-priority GPU task preempted failback task on Turn $turn — yielding cleanly back to origin."
+                    touch "$session_dir/.yielded_to_origin" 2>/dev/null || true
+                    _REACT_YIELDED=1
+                    echo "Yielded (Preempted · Turn $turn)" > "$session_dir/.phase" 2>/dev/null || true
+                    _rl_outcome="YIELDED"; _rl_reason="preempted_failback"
+                    declare -f ui_prefill_ticker_stop &>/dev/null && ui_prefill_ticker_stop "$session_dir"
+                    declare -f transcript_stop &>/dev/null && transcript_active 2>/dev/null && transcript_stop >/dev/null 2>&1
+                    return 75
+                elif [ -n "${SWARM_DELEGATED_BY:-}" ] || [ "$_exec_class" = "serial_wait" ]; then
+                    ui_err "  [lease] Failed to acquire cooperative GPU lease after ${_lease_tries} waits on Turn $turn — aborting without bypassing FIFO."
+                    echo "Interrupted (Lease Timeout · Turn $turn)" > "$session_dir/.phase" 2>/dev/null || true
+                    _rl_outcome="ABORTED"; _rl_reason="lease_wait_timeout"
+                    declare -f ui_prefill_ticker_stop &>/dev/null && ui_prefill_ticker_stop "$session_dir"
+                    declare -f transcript_stop &>/dev/null && transcript_active 2>/dev/null && transcript_stop >/dev/null 2>&1
+                    return 124
+                fi
+            elif [ "$_lease_tries" -ge 1 ]; then
+                echo "Turn $turn (Inference)" > "$session_dir/.phase" 2>/dev/null || true
+            fi
+        fi
+
+        # Deferred Turn-1 Honeydew Upgrade: if pre-loop strategist missed the GPU lease,
+        # we now hold the Turn-1 GPU lease — upgrade to a bespoke LLM DAG before inference!
+        if [ "$turn" -eq 1 ] && [ "$mode" != "worker" ] && [ "${_got_lease:-1}" -eq 1 ] && [ -f "$hd_file" ] \
+           && jq -e '.deferred_llm_plan == true' "$hd_file" >/dev/null 2>&1; then
+            local _upg_script="$workdir/lib/tools/honeydew_strategist.py"
+            [ ! -f "$_upg_script" ] && _upg_script="$HOME/blue-lodge/lib/tools/honeydew_strategist.py"
+            local _upg_task
+            _upg_task=$(jq -r '.primary_task // empty' "$hd_file" 2>/dev/null)
+            [ -z "$_upg_task" ] && _upg_task="$goal_clean"
+            local _upg_out=""
+            if [ -f "$_upg_script" ]; then
+                _upg_out=$(python3 "$_upg_script" "$_upg_task" "${ACTIVE_ENDPOINT_URL:-http://127.0.0.1:8080}" 2>>"${session_dir:-/tmp}/honeydew_strategist.err" || true)
+            fi
+            if echo "$_upg_out" | jq -e 'type == "object" and .source == "llm" and (.items | type == "array") and ((.items | length) >= 1)' >/dev/null 2>&1; then
+                local _upg_type _upg_items _upg_len
+                _upg_type=$(echo "$_upg_out" | jq -r '.task_type // "ops"')
+                _upg_items=$(echo "$_upg_out" | jq -c '.items')
+                _upg_len=$(echo "$_upg_items" | jq 'length' 2>/dev/null || echo 0)
+                if [ "${SWARM_CURIOSITY_EXPLORE:-0}" != "1" ] || { [ "$_upg_type" != "chat" ] && [ "${_upg_len:-0}" -ge 2 ]; }; then
+                    jq -n --arg task "$_upg_task" --arg type "$_upg_type" --arg source "llm" --argjson items "$_upg_items" \
+                        '{"primary_task": $task, "task_type": $type, "source": $source, "deferred_llm_plan": false, "items": $items}' > "$hd_file" 2>/dev/null || true
+                    [ -z "${GEORGE_PARENT_TASK_ID:-}" ] && cp -f "$hd_file" "$workdir/.george/honeydew.json" 2>/dev/null || true
+                    local _upg_plan_txt _upg_plan_check _upg_act_step _upg_init_dir
+                    _upg_plan_txt=$(jq -r '.items[] | "  [" + (if .status == "done" then "✓" else " " end) + "] Step " + (.id|tostring) + ": " + .task' "$hd_file" 2>/dev/null)
+                    _upg_plan_check=$(jq -r '.items[]? | "- [" + (if .status == "done" then "✓" else " " end) + "] Step " + (.id|tostring) + ": " + .task' "$hd_file" 2>/dev/null)
+                    _upg_act_step=$(jq -r '[.items[]? | select(.status != "done")][0] | if . then "Step " + (.id|tostring) + ": " + .task else "Synthesize Final Deliverable" end' "$hd_file" 2>/dev/null)
+                    [ -z "$_upg_act_step" ] && _upg_act_step="Synthesize Final Deliverable"
+                    _upg_init_dir="Focus exclusively on executing $_upg_act_step directly using domain getter/action tools."
+                    if _react_is_final_synthesis_step "$_upg_act_step" "$hd_file"; then
+                        _upg_init_dir=$(_react_synthesis_directive "$_upg_act_step")
+                    fi
+                    current_hd_step="$_upg_act_step"
+                    _LAST_SEEN_HD_ID=$(jq -r '[.items[]? | select(.status != "done")][0].id // 1' "$hd_file" 2>/dev/null || echo 1)
+                    ui_dim "  ✓ Upgraded deferred Honeydew plan via LLM on Turn 1 lease ($_upg_len milestones, type: $_upg_type, source: llm)"
+                    [ -n "$_upg_plan_txt" ] && printf '%s\n' "$_upg_plan_txt"
+                    declare -f transcript_log_block &>/dev/null && transcript_log_block "Honeydew Execution Plan (Upgraded)" "$_upg_plan_txt"
+                    # Refresh Turn-1 user message & payload so inference sees the bespoke LLM plan immediately
+                    local _new_user_msg="PRIMARY OBJECTIVE:\n$goal_clean\n\nHONEYDEW EXECUTION PLAN:\n$_upg_plan_check\n\nCURRENT ACTIVE MILESTONE:\n$_upg_act_step\n\nDIRECTIVE: $_upg_init_dir"
+                    if [ -n "${REACT_CONVERSATION_HISTORY:-}" ]; then
+                        if [[ "$REACT_CONVERSATION_HISTORY" == *"<conversation_history>"* ]]; then
+                            _new_user_msg+="\n\n${REACT_CONVERSATION_HISTORY}"
+                        else
+                            _new_user_msg+="\n\n<conversation_history>\n${REACT_CONVERSATION_HISTORY}\n</conversation_history>"
+                        fi
+                    fi
+                    [ -n "${bedrock_appendix:-}" ] && _new_user_msg+="\n\n$bedrock_appendix"
+                    jq --arg u "$_new_user_msg" '.[1].content = $u' "$messages_file" > "${messages_file}.tmp" 2>/dev/null && mv "${messages_file}.tmp" "$messages_file"
+                    jq -n --slurpfile msgs "$messages_file" --argjson tools "$turn_tools_schema" --arg tool_choice "$turn_tool_choice" --arg temp "$agent_temp" --arg topp "$agent_topp" --arg max_tok "$turn_max_tok" --arg r_effort "${LLM_REASONING_EFFORT:-medium}" --argjson en_think "$_enable_think" '{messages: $msgs[0], tools: (if ($tools | length) > 0 then $tools else null end), tool_choice: (if ($tools | length) > 0 then $tool_choice else "none" end), parallel_tool_calls: (if ($tools | length) > 0 then true else null end), temperature: ($temp | tonumber), top_p: ($topp | tonumber), top_k: 20, min_p: 0.0, repeat_penalty: 1.0, frequency_penalty: 0.0, presence_penalty: 0.0, max_tokens: ($max_tok | tonumber), reasoning_effort: $r_effort, cache_prompt: true, chat_template_kwargs: {preserve_thinking: true, enable_thinking: $en_think}, stream: true, stream_options: {include_usage: true}, stop: ["<|im_end|>", "<|endoftext|>", "<turn|>", "<end_of_turn>"]}' > "$payload_file"
+                else
+                    jq '.deferred_llm_plan = false' "$hd_file" > "${hd_file}.tmp" 2>/dev/null && mv "${hd_file}.tmp" "$hd_file"
+                fi
+            else
+                jq '.deferred_llm_plan = false' "$hd_file" > "${hd_file}.tmp" 2>/dev/null && mv "${hd_file}.tmp" "$hd_file"
+            fi
         fi
         local _max_stream_tcs="${REACT_MAX_STREAM_TOOL_CALLS:-24}"
         rm -f "$session_dir/.stream_loop_aborted" 2>/dev/null || true
@@ -2722,6 +3172,10 @@ react_run() {
                 _endpoint_load_retries=0
             fi
             if [ -z "$resp_json" ]; then
+                if _react_swarm_rescue_failover "$session_id" "$workdir" "$session_dir" "endpoint_empty_response" "$goal" "$messages_file" "$macro_file" "$hd_file"; then
+                    declare -f transcript_stop &>/dev/null && transcript_active 2>/dev/null && transcript_stop >/dev/null 2>&1
+                    return 0
+                fi
                 ui_err "Empty response from endpoint $ACTIVE_ENDPOINT_URL."
                 _react_trace "$workdir" "error" '{"error":"empty_response"}'
                 _rl_outcome="ABORTED"; _rl_reason="endpoint_empty_response"
@@ -3029,7 +3483,11 @@ react_run() {
                     if [ "$rep_strike" -ge 3 ]; then
                         local heal_ec=0
                         _react_self_heal_circuit_breaker "$session_id" "$workdir" "$session_dir" "$c_name" "$c_args" "$messages_file" "$macro_file" "$rep_strike"; heal_ec=$?
-                        [ "$heal_ec" -ne 0 ] && { export AGENT_ACTIVE_SESSION_ID=""; return "$heal_ec"; }
+                        if [ "$heal_ec" -eq 76 ]; then
+                            export AGENT_ACTIVE_SESSION_ID=""; return 0
+                        elif [ "$heal_ec" -ne 0 ]; then
+                            export AGENT_ACTIVE_SESSION_ID=""; return "$heal_ec"
+                        fi
                     elif [ "$rep_strike" -eq 1 ]; then
                         local rep_adv="[CIRCUIT ADVISORY: Action '$c_name' was already executed. Repeating identical actions or oscillating cycles without parameter changes is strictly prohibited. Modify your parameters or select an alternative tool.]"
                         jq --arg a "$rep_adv" '. += [{"role": "user", "content": $a}]' "$messages_file" > "${messages_file}.tmp" && mv "${messages_file}.tmp" "$messages_file"
@@ -3197,7 +3655,7 @@ react_run() {
                     fi
                     _react_postprocess_observation "$c_id" "$c_name" "$c_args" "$tool_resp" "$await_ec" "$_react_t_dur" "$from_cache" "$turn_max_chars" "$num_turn_calls"
                     _p1_idx=$((_p1_idx + 1))
-                    [ "$tool_exhausted" -eq 1 ] && break
+                    [ "$tool_exhausted" -ne 0 ] && break
                 done
                 if [ "$tool_exhausted" -eq 0 ]; then
                     if [ "$_p1_batch_success_count" -gt 0 ]; then
@@ -3217,7 +3675,7 @@ react_run() {
                 # Fallback or single Phase 1 call: run serially
                 for _call in "${p1_calls[@]}"; do
                     _react_execute_single_tool_step "$_call" "$turn_max_chars" "$num_turn_calls"
-                    [ "$tool_exhausted" -eq 1 ] && break
+                    [ "$tool_exhausted" -ne 0 ] && break
                 done
             fi
 
@@ -3311,7 +3769,7 @@ react_run() {
                         fi
                         _react_postprocess_observation "$c_id" "$c_name" "$c_args" "$tool_resp" "$await_ec" "$_react_t_dur" 0 "$turn_max_chars" "$num_turn_calls"
                         _p2_idx=$((_p2_idx + 1))
-                        [ "$tool_exhausted" -eq 1 ] && break
+                        [ "$tool_exhausted" -ne 0 ] && break
                     done
                     if [ "$tool_exhausted" -eq 0 ]; then
                         if [ "$_p1_batch_success_count" -gt 0 ]; then
@@ -3333,13 +3791,14 @@ react_run() {
                         [ $(( _p2_idx + 1 )) -lt "${#p2_calls[@]}" ] && _REACT_SKIP_BATCH_EVAL=1
                         _react_execute_single_tool_step "$_call" "$turn_max_chars" "$num_turn_calls"
                         _p2_idx=$((_p2_idx + 1))
-                        [ "$tool_exhausted" -eq 1 ] && break
+                        [ "$tool_exhausted" -ne 0 ] && break
                     done
                 fi
             fi
 
             _REACT_IN_TOOL_LOOP=0; _react_steer_flush "$messages_file"
 
+            [ "$tool_exhausted" -eq 2 ] && return 0
             [ "$tool_exhausted" -eq 1 ] && { _rl_outcome="TOOL_FAIL"; _rl_reason="${_rl_last_breaker:-tool strike ceiling}"; return 1; }
             consecutive_empty_turns=0; consecutive_premature_plans=0; turn=$((turn + 1)); continue
         fi
@@ -3387,7 +3846,11 @@ react_run() {
             if [ "$fb_strike" -ge 3 ]; then
                 local fb_heal=0
                 _react_self_heal_circuit_breaker "$session_id" "$workdir" "$session_dir" "fallback_cmd" "$action" "$messages_file" "$macro_file" "$fb_strike"; fb_heal=$?
-                [ "$fb_heal" -ne 0 ] && { export AGENT_ACTIVE_SESSION_ID=""; return "$fb_heal"; }
+                if [ "$fb_heal" -eq 76 ]; then
+                    export AGENT_ACTIVE_SESSION_ID=""; return 0
+                elif [ "$fb_heal" -ne 0 ]; then
+                    export AGENT_ACTIVE_SESSION_ID=""; return "$fb_heal"
+                fi
             elif [ "$fb_strike" -eq 1 ]; then
                 jq --arg a "[CIRCUIT ADVISORY: Fallback command '$action' was already executed. Repeating identical commands without parameter changes is strictly prohibited. Modify your parameters or proceed to other actions.]" '. += [{"role": "user", "content": $a}]' "$messages_file" > "${messages_file}.tmp" && mv "${messages_file}.tmp" "$messages_file"
             elif [ "$fb_strike" -eq 2 ]; then
@@ -3521,6 +3984,9 @@ react_run() {
             if [ "$is_premature_plan" -eq 1 ]; then
                 consecutive_premature_plans=$((consecutive_premature_plans + 1))
                 if [ "$consecutive_premature_plans" -ge 5 ]; then
+                    if _react_swarm_rescue_failover "$session_id" "$workdir" "$session_dir" "premature_planning_loop" "$goal" "$messages_file" "$macro_file" "$hd_file"; then
+                        return 0
+                    fi
                     ui_err "  [guard] Circuit breaker: 5 consecutive turns produced planning monologues without tool execution. Halting runaway loop."
                     _react_trace "$workdir" "circuit_breaker_premature_loop" '{"turns": '"$turn"', "consecutive_premature": '"$consecutive_premature_plans"'}'
                     break
@@ -3585,7 +4051,7 @@ react_run() {
                 if _react_post_draft "$session_dir" "$raw_content"; then
                     ui_ok "  [guard] Discord run: posted the intercepted report to the channel (${#raw_content} chars)."
                     local non_research_pending=0
-                    [ -f "$hd_file" ] && non_research_pending=$(jq -r '[.items[]? | select(.status != "done" and (((.task | test("^(Step [0-9]+: )?(create|build|write|implement|run|test|execute|modify|patch|refactor|deploy)\\b"; "i")) and ((.task | test("^(Step [0-9]+: )?(research|search|analyze|synthesize|conclude|deliver)\\b"; "i")) | not))))] | length' "$hd_file" 2>/dev/null || echo 0)
+                    [ -f "$hd_file" ] && non_research_pending=$(jq -r '[.items[]? | select(.status != "done" and (((.task | test("^(Step [0-9]+: )?(create|build|write|implement|run|test|execute|modify|patch|refactor|deploy|transmit|send|delegate|message|post|publish|notify|ask|await|ping|sync|email)\\b"; "i")) or (.task | test("\\b(mqtt|swarm_message|swarm_delegate|transmit|over the mqtt bridge|await .* perspective)\\b"; "i"))) and ((.task | test("^(Step [0-9]+: )?(research|search|analyze|synthesize|conclude|deliver)\\b"; "i")) | not)))] | length' "$hd_file" 2>/dev/null || echo 0)
                     if [ "$non_research_pending" -eq 0 ] && [ "${#raw_content}" -ge 1200 ]; then
                         ui_ok "  [guard] Delivered comprehensive report (${#raw_content} chars) covering all research milestones. Task complete!"
                         jq '(.items[]? | select(.status != "done")).status = "done"' "$hd_file" > "${hd_file}.tmp" 2>/dev/null && mv "${hd_file}.tmp" "$hd_file"
@@ -3655,6 +4121,10 @@ react_run() {
 
         consecutive_empty_turns=$((consecutive_empty_turns + 1))
         if [ "$consecutive_empty_turns" -ge 5 ]; then
+            if _react_swarm_rescue_failover "$session_id" "$workdir" "$session_dir" "consecutive_empty_turns" "$goal" "$messages_file" "$macro_file" "$hd_file"; then
+                declare -f transcript_stop &>/dev/null && transcript_active 2>/dev/null && transcript_stop >/dev/null 2>&1 || true
+                return 0
+            fi
             ui_err "Circuit breaker tripped: Model returned $consecutive_empty_turns consecutive empty turns without advancing."
             _rl_outcome="STALL"; _rl_reason="consecutive_empty_turns=$consecutive_empty_turns"
             ui_warn "Halting task to protect context tokens and prevent infinite loop."

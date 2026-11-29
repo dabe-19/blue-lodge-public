@@ -22,6 +22,20 @@ if [ -d /usr/lib/wsl/lib ]; then
     export LD_LIBRARY_PATH="/usr/lib/wsl/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"
 fi
 
+# Persist CUDA PTX JIT ComputeCache on host storage so Blackwell/new-arch kernels
+# (especially hybrid SSM + F16 LoRA) do not stall ~50s re-compiling on every pod restart.
+if [ -z "${CUDA_CACHE_PATH:-}" ]; then
+    if [ -d /workspace/.george ]; then
+        export CUDA_CACHE_PATH="/workspace/.george/cache/nv_compute_cache"
+    elif [ -d /models ]; then
+        export CUDA_CACHE_PATH="/models/.nv_compute_cache"
+    fi
+fi
+if [ -n "${CUDA_CACHE_PATH:-}" ]; then
+    mkdir -p "$CUDA_CACHE_PATH" 2>/dev/null || true
+    export CUDA_CACHE_MAXSIZE="${CUDA_CACHE_MAXSIZE:-2147483648}"
+fi
+
 # Resolve stock llama-server binary
 LLAMA_BIN="${LLAMA_CPP_SERVER_BIN:-/usr/local/bin/llama-server}"
 if [ ! -x "$LLAMA_BIN" ] && [ -x /opt/llama.cpp/build/bin/llama-server ]; then
@@ -91,6 +105,7 @@ _detect_model_slug() {
     case "$low" in
         *gemma-4-31b*|*gemma4-31b*) echo "gemma-4-31b-it" ;;
         *gemma-4-26b*|*gemma4-26b*) echo "gemma-4-26b-a4b-it" ;;
+        *gemma-4-12b*|*gemma4-12b*) echo "gemma-4-12b-it" ;;
         *gemma-4-e4b*|*gemma4-e4b*) echo "gemma-4-e4b-it" ;;
         *gemma-4-e2b*|*gemma4-e2b*) echo "gemma-4-e2b-it" ;;
         *qwen3.8-27b*|*qwen38-27b*) echo "qwen3.8-27b" ;;
@@ -156,7 +171,7 @@ fi
 MMPROJ_PATH="${LLAMA_ARG_MMPROJ:-/models/active/current/mmproj.gguf}"
 [ ! -f "$MMPROJ_PATH" ] && [ -f "/models/frontier_qwen38/mmproj-BF16.gguf" ] && MMPROJ_PATH="/models/frontier_qwen38/mmproj-BF16.gguf"
 
-if ([ "${ENABLE_VISION:-0}" = "1" ] || [ -f "/models/active/current/mmproj.gguf" ]) && [ -f "$MMPROJ_PATH" ]; then
+if ([ "${ENABLE_VISION:-0}" = "1" ] || [ -n "${LLAMA_ARG_MMPROJ:-}" ] || [ -f "/models/active/current/mmproj.gguf" ]) && [ -f "$MMPROJ_PATH" ]; then
     if [ -z "${MTMD_BACKEND_DEVICE:-}" ] && [[ "${LLAMA_ARG_TENSOR_SPLIT:-}" == *","* ]]; then
         export MTMD_BACKEND_DEVICE="CUDA0"
     fi
@@ -209,6 +224,10 @@ if [ -n "${LLAMA_ARG_TENSOR_SPLIT:-}" ]; then
         "-sm" "layer"
     )
 fi
+
+# Strip deprecated or already-resolved LoRA/draft env vars so llama-server never inherits
+# a conflicting LLAMA_ARG_LORA during BENCH_LORA_SCALED or baked-model startup.
+unset LLAMA_ARG_DRAFT_MAX LLAMA_ARG_DRAFT_MIN LLAMA_ARG_LORA LLAMA_ARG_LORA_SCALED
 
 echo "[+] Executing: $LLAMA_BIN ${ARGS[*]}"
 exec "$LLAMA_BIN" "${ARGS[@]}"

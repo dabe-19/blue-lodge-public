@@ -390,6 +390,45 @@ def collect(args):
                      "content": obs[:args.max_obs]}],
                     "meta": {"source": "step_log", "ts": ts, "tool": mm.group(1),
                              "obs_error": bool(re.search(r"ERROR|Traceback|FETCH FAILED|not found", obs[:2000]))}})
+
+    # Grounded Swarm Curiosity Engine traces (.george/training/curiosity_traces.jsonl)
+    cur_traces = os.path.join(gd, "training", "curiosity_traces.jsonl")
+    if os.path.exists(cur_traces):
+        with open(cur_traces, encoding="utf-8", errors="ignore") as cfh:
+            for line in cfh:
+                if not line.strip():
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+                if not meta.get("grounded"):
+                    continue
+                try:
+                    rec_ts = float(meta.get("ts") or 0)
+                    if since and rec_ts and rec_ts < since:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+                raw_msgs = rec.get("messages")
+                if not isinstance(raw_msgs, list) or len(raw_msgs) < 3:
+                    continue
+                clean_msgs = []
+                for m in raw_msgs:
+                    if not isinstance(m, dict):
+                        continue
+                    role = str(m.get("role") or "").strip()
+                    content = red(str(m.get("content") or ""))
+                    if role in ("system", "user", "assistant") and content:
+                        clean_msgs.append({"role": role, "content": content})
+                if len(clean_msgs) < 3 or clean_msgs[-1]["role"] != "assistant":
+                    continue
+                ep_meta = dict(meta)
+                ep_meta["source"] = str(ep_meta.get("source") or "swarm_curiosity")
+                ep_meta["outcome"] = str(ep_meta.get("outcome") or "SUCCESS")
+                episodes.append({"messages": clean_msgs, "tools": [], "meta": ep_meta})
+
     return episodes, steps, red
 
 

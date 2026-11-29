@@ -138,7 +138,7 @@ if [ "${FAST_ONLY:-0}" -eq 1 ] || [ "${RUN_ALL_FAST:-0}" = "1" ]; then
     fast_files=()
     for f in "${test_files[@]}"; do
         bname=$(basename "$f")
-        if [[ "$bname" =~ (test_swarm|test_autonomic|test_daemon|test_container|test_mcp|test_sandbox|test_cron|test_docker|test_agent_daemon|test_remediation_daemon|test_subagent|test_ipc_fifo|test_transcripts|test_e2e|test_fleet|test_heartbeat|test_metrics|test_telemetry) ]]; then
+        if [[ "$bname" =~ (test_swarm|test_container|test_mcp|test_sandbox|test_cron|test_subagent|test_fifo_ipc|test_transcript|test_.*_e2e_mock|test_heartbeat|test_telemetry) ]]; then
             continue
         fi
         fast_files+=("$f")

@@ -116,10 +116,17 @@ _flow_json_escape() {
     printf '%s' "$_v"
 }
 
-# Lowercase alphanumeric tokens >= 3 chars, unique, top 10, space-joined.
+# Lowercase alphanumeric tokens >= 3 chars (stopword-filtered with fallback), unique, top 10, space-joined.
 _flow_focus_tokens() {
-    printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '\n' | \
-        grep -E '^[a-z0-9]{3,}$' | awk '!seen[$0]++' | head -10 | tr '\n' ' '
+    local _raw _filt
+    _raw=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '\n' | \
+        grep -E '^[a-z0-9]{3,}$' | awk '!seen[$0]++')
+    _filt=$(printf '%s\n' "$_raw" | grep -Ev '^(the|and|for|with|that|this|from|have|has|had|were|was|are|not|but|you|your|can|will|just|into|over|than|then|them|they|what|when|where|which|while|who|whom|whose|why|how|about|after|before|between|could|should|would|there|their|these|those|been|being|does|did|doing|done|each|few|more|most|other|some|such|only|own|same|too|very|also|any|all|our|out|now|please|tell|show|give|make|need|want|check|look)$' || true)
+    if [ -n "$_filt" ]; then
+        printf '%s\n' "$_filt" | head -10 | tr '\n' ' '
+    else
+        printf '%s\n' "$_raw" | head -10 | tr '\n' ' '
+    fi
 }
 
 # ISO ts -> epoch seconds (0 on unparseable — ages the scene, never crashes).
@@ -312,6 +319,35 @@ _flow_derive() {
     _FLOW_TOP_TYPE="none"; _FLOW_TOP_EDGE="none"
     local _db; _db="$(_flow_db)"
     [ -f "$_db" ] || return 1
+
+    # Fast single-process William James ranker (1 SQLite query vs ~320 subprocess forks).
+    local _ranker="${LODGE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)}/lib/memory/flow_ranker.py"
+    if [ -f "$_ranker" ] && command -v python3 >/dev/null 2>&1; then
+        local _py_out
+        if _py_out=$(python3 "$_ranker" --db "$_db" --focus "$_focus" --fringe-n "$FLOW_FRINGE_N" --link-max "$FLOW_LINK_MAX" 2>/dev/null); then
+            local _in_links=0 _line _n=0
+            while IFS= read -r _line; do
+                if [ "$_line" = "---LINKS---" ]; then
+                    _in_links=1
+                    continue
+                fi
+                [ -n "$_line" ] || continue
+                if [ "$_in_links" -eq 0 ]; then
+                    _FLOW_FRINGE="${_FLOW_FRINGE}${_line}"$'\n'
+                    _n=$((_n + 1))
+                else
+                    _FLOW_LINKS="${_FLOW_LINKS}${_line}"$'\n'
+                fi
+            done <<< "$_py_out"
+            _FLOW_N="$_n"
+            if [ -n "$_FLOW_LINKS" ]; then
+                _FLOW_TOP_TYPE=$(printf '%s\n' "$_FLOW_LINKS" | head -1 | cut -f4)
+                _FLOW_TOP_EDGE=$(printf '%s\n' "$_FLOW_LINKS" | head -1 | cut -f1 | cut -c1-8)
+            fi
+            return 0
+        fi
+    fi
+
     local _now _tokens
     _now=$(date +%s)
     _tokens="$(_flow_focus_tokens "$_focus")"
@@ -498,7 +534,7 @@ flow_linkages() {
     local _focus="$1" _limit="${2:-$FLOW_LINK_MAX}"
     case "$_limit" in ''|*[!0-9]*) _limit="$FLOW_LINK_MAX" ;; esac
     _flow_derive "$_focus" || return 0
-    printf '%s' "$_FLOW_LINKS"
+    printf '%s' "$_FLOW_LINKS" | head -n "$_limit"
     return 0
 }
 

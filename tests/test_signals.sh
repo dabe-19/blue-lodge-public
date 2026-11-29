@@ -27,10 +27,14 @@ done
 
 describe "Wiring"
 it "pool recorder cron runs the signal scan"
-assert_contains "$(cat "$LODGE_DIR/.george/cron_jobs/pool_recorder.sh" 2>/dev/null || true)" "signals.py\" scan --emit"
+pr_file="$LODGE_DIR/scripts/cron_system/pool_recorder.sh"
+[ -f "$pr_file" ] || pr_file="$LODGE_DIR/.george/cron_jobs/pool_recorder.sh"
+assert_contains "$(cat "$pr_file" 2>/dev/null || true)" "signals.py\" scan --emit"
 
 it "daily quant research cron runs impact + backtest"
-qr="$(cat "$LODGE_DIR/.george/cron_jobs/quant_research.sh" 2>/dev/null || true)"
+qr_file="$LODGE_DIR/scripts/cron_system/quant_research.sh"
+[ -f "$qr_file" ] || qr_file="$LODGE_DIR/.george/cron_jobs/quant_research.sh"
+qr="$(cat "$qr_file" 2>/dev/null || true)"
 assert_contains "$qr" "impact.py\" run"
 assert_contains "$qr" "backtest.py\" run"
 

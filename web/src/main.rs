@@ -96,6 +96,12 @@ async fn main() {
                  if declare -f modules_is_enabled >/dev/null 2>&1 && modules_is_enabled 'the-tyler'; then \
                    source '{0}/lib/sys/kali_tyler_ctl.sh' 2>/dev/null && (kali_tyler_is_running || kali_tyler_ensure_running >/dev/null 2>&1 || true); \
                    pgrep -f 'tyler_guardian.py canary-daemon' >/dev/null 2>&1 || python3 '{0}/lib/tools/tyler_guardian.py' canary --action start >/dev/null 2>&1 || true; \
+                 fi; \
+                 if [ -f '{0}/.george/swarm/state.json' ] && grep -qE '\"ring_id\"[[:space:]]*:[[:space:]]*\"[A-Fa-f0-9]{{8}}\"' '{0}/.george/swarm/state.json' 2>/dev/null; then \
+                   source '{0}/lib/agents/swarm.sh' 2>/dev/null && (swarm_daemon_status >/dev/null 2>&1 || swarm_daemon_start >/dev/null 2>&1 || true) && (swarm_start_master_listener 0 >/dev/null 2>&1 || true); \
+                 fi; \
+                 if [ -f '{0}/.george/configs/remote.conf' ] && grep -qE '^REMOTE_PERSISTENT=1$' '{0}/.george/configs/remote.conf' 2>/dev/null && grep -qE '^REMOTE_SSH_TARGET=.+' '{0}/.george/configs/remote.conf' 2>/dev/null; then \
+                   source '{0}/lib/sys/remote.sh' 2>/dev/null && (_remote_tunnel_alive >/dev/null 2>&1 || remote_connect >/dev/null 2>&1 || true); \
                  fi",
                 boot_dir.display()
             );

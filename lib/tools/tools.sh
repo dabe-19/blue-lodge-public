@@ -83,6 +83,12 @@ tools_fix_ext_spacing() {
                         is_longer_ext=1; break
                     fi
                 done
+                # Never split 1-letter extensions (.c, .h, .r, .m) when followed by a pure
+                # lowercase filename/suffix token (e.g. Dockerfile.ci-runner, Dockerfile.cuda-sandbox,
+                # config.cjs, app.mjs, infra.hcl, report.rmd) — those are real extensions, not glued text.
+                if [ "$is_longer_ext" -eq 0 ] && [ "${#ext}" -le 2 ] && [[ "$after" =~ ^[a-z0-9_-]+$ ]]; then
+                    is_longer_ext=1
+                fi
                 if [ "$is_longer_ext" -eq 0 ]; then
                     if [ "$ext" = ".gitignore" ]; then
                         result=$(echo "$result" | sed "s/\(${escaped}\)\([A-Za-z0-9_#<\"\`\(\[\{]\)/\1 \2/g")
@@ -784,9 +790,13 @@ tools_parse_file_cmd_args() {
     if declare -f tools_fix_llm_spacing &>/dev/null; then
         local _first_arg="${args%%[[:space:]]*}"
         local _rest_args="${args#*"$_first_arg"}"
-        local _fixed_first
-        _fixed_first=$(tools_fix_llm_spacing "$_first_arg")
-        args="${_fixed_first}${_rest_args}"
+        # Skip legacy LLM spacing heuristics when args came from a structured native tool call
+        # (LODGE_RAW_CONTENT_SET=1 / EDITS_JSON) or when the target file already exists on disk.
+        if [ "${LODGE_RAW_CONTENT_SET:-0}" -ne 1 ] && [ -z "${EDITS_JSON:-}" ] && [ ! -e "$_first_arg" ] && [ ! -e "$workdir/$_first_arg" ]; then
+            local _fixed_first
+            _fixed_first=$(tools_fix_llm_spacing "$_first_arg")
+            args="${_fixed_first}${_rest_args}"
+        fi
     fi
 
     local filepath="" content=""

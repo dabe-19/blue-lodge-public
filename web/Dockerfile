@@ -40,11 +40,27 @@ RUN apt-get update && apt-get install -y \
     python3-venv \
     ripgrep \
     sqlite3 \
+    tini \
     zstd \
     && curl -fsSL "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" -o /usr/local/bin/kubectl \
     && chmod +x /usr/local/bin/kubectl \
-    && curl -LsSf https://astral.sh/uv/install.sh | BINDIR=/usr/local/bin sh \
+    && curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
+    && git config --system --add safe.directory '*' \
     && rm -rf /var/lib/apt/lists/*
+
+# Pre-bake a container-local venv (/opt/lodge-venv) so mounted /workspace nodes
+# always have core pure-Python + optional extras on PATH out of the box.
+ARG INSTALL_HEAVY_EXTRAS=1
+RUN uv venv /opt/lodge-venv \
+    && uv pip install --python /opt/lodge-venv/bin/python --no-cache \
+        beautifulsoup4 click defusedxml fastjsonschema filelock \
+        google-auth google-auth-oauthlib html2text httpx jsonschema \
+        markdown-it-py pydantic pygments pyyaml requests rich tqdm typer websocket-client \
+    && if [ "$INSTALL_HEAVY_EXTRAS" = "1" ]; then \
+        uv pip install --python /opt/lodge-venv/bin/python --no-cache \
+            "cbor2<6.0.0" cryptography gguf lxml lxml-html-clean numpy pillow \
+            py-clob-client pycardano pymupdf pypdf trafilatura; \
+       fi
 
 # Copy compiled binary from builder
 COPY --from=builder /usr/src/george-web/target/release/george-web /usr/local/bin/george-web
@@ -56,6 +72,8 @@ COPY static ./static
 EXPOSE 3000
 
 ENV LODGE_DIR=/workspace \
-    PORT=3000
+    PORT=3000 \
+    PATH="/opt/lodge-venv/bin:${PATH}"
 
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/usr/local/bin/george-web"]

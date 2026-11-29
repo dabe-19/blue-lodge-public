@@ -299,8 +299,8 @@ def render_env(p: dict[str, Any], container_models_root: str = "/models") -> dic
     mapping = {"ctx": "LLAMA_ARG_CTX_SIZE", "n_gpu_layers": "LLAMA_ARG_N_GPU_LAYERS", "ubatch": "LLAMA_ARG_UBATCH",
                "batch": "LLAMA_ARG_BATCH", "parallel": "LLAMA_ARG_N_PARALLEL", "threads": "LLAMA_ARG_THREADS",
                "main_gpu": "LLAMA_ARG_MAIN_GPU", "cache_type_k": "LLAMA_ARG_CACHE_TYPE_K",
-               "cache_type_v": "LLAMA_ARG_CACHE_TYPE_V", "draft_max": "LLAMA_ARG_DRAFT_MAX",
-               "draft_min": "LLAMA_ARG_DRAFT_MIN", "split_mode": "LLAMA_ARG_SPLIT_MODE"}
+               "cache_type_v": "LLAMA_ARG_CACHE_TYPE_V", "draft_max": "LLAMA_ARG_SPEC_DRAFT_N_MAX",
+               "draft_min": "LLAMA_ARG_SPEC_DRAFT_N_MIN", "split_mode": "LLAMA_ARG_SPLIT_MODE"}
     for k, e in mapping.items():
         if k in s:
             env[e] = str(s[k])
@@ -311,6 +311,7 @@ def render_env(p: dict[str, Any], container_models_root: str = "/models") -> dic
     if s.get("jinja"):
         env["LLAMA_ARG_JINJA"] = "1"
     if "mmproj" in files:
+        env["ENABLE_VISION"] = "1"
         env["LLAMA_ARG_MMPROJ"] = cpath(files["mmproj"]["path"])
     if "draft" in files:
         env["LLAMA_ARG_MODEL_DRAFT"] = cpath(files["draft"]["path"])

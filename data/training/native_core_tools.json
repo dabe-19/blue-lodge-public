@@ -272,22 +272,27 @@
     "type": "function",
     "function": {
       "name": "web_search",
-      "description": "Search the live web using sovereign local SearXNG metasearch (Google, Bing, DuckDuckGo, Brave, Wikipedia) with automatic POSIX curl fallback. Supports bang syntax (!it, !science, !gh, !arxiv). Returns URLs, titles, and snippets.",
+      "description": "Search the live web using sovereign local SearXNG metasearch (broad keyless non-Bing engine pool) with automatic fallback. Supports single `query` or paced multi-query `queries` array (up to 8 queries sequentially in one turn with rate-limit pacing) and bang syntax (!it, !science, !gh, !arxiv). Returns URLs, titles, and snippets.",
       "parameters": {
         "type": "object",
         "properties": {
           "query": {
             "type": "string",
-            "description": "Search query terms or bang syntax (e.g. !it rust async, !science quantum)."
+            "description": "Single search query terms or bang syntax (e.g. !it rust async, !science quantum)."
+          },
+          "queries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional batch of up to 8 search queries to run sequentially with polite pacing in one turn (preferred over parallel web_search bursts to avoid upstream rate limits)."
           },
           "count": {
             "type": "integer",
-            "description": "Number of search results to return (default 5)."
+            "description": "Number of search results to return per query (default 5)."
           }
         },
-        "required": [
-          "query"
-        ]
+        "required": []
       }
     }
   },

@@ -176,12 +176,61 @@ discord_is_owner() {
     return 1
 }
 
-# discord_user_trusted <author_id> [author] [role_ids_csv] — owner, or effective tier_3 / reputation >= ops min.
+# discord_peer_tool_trust_mode — returns full_trust (default) | ops_only | reputation_gated.
+# Reads env SWARM_PEER_TOOL_TRUST first, then .george/configs/lodge.conf, then .george/swarm/state.json.
+discord_peer_tool_trust_mode() {
+    local mode="${SWARM_PEER_TOOL_TRUST:-}"
+    local gd="${GEORGE_DIR:-${LODGE_DIR:-$HOME/blue-lodge}/.george}"
+    if [ -z "$mode" ]; then
+        local cfg="$gd/configs/lodge.conf"
+        [ ! -f "$cfg" ] && [ -f "$gd/lodge.conf" ] && cfg="$gd/lodge.conf"
+        if [ -f "$cfg" ]; then
+            mode=$(grep -E '^[[:space:]]*SWARM_PEER_TOOL_TRUST=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"'[:space:]")
+        fi
+    fi
+    if [ -z "$mode" ] && [ -f "$gd/swarm/state.json" ] && command -v jq &>/dev/null; then
+        mode=$(jq -r '.peer_tool_trust // empty' "$gd/swarm/state.json" 2>/dev/null || true)
+    fi
+    case "$mode" in
+        full_trust|ops_only|reputation_gated) echo "$mode" ;;
+        *) echo "full_trust" ;;
+    esac
+}
+
+# discord_is_trusted_peer_bot <uid> — returns 0 ONLY if <uid> is a configured sibling
+# peer bot (DISCORD_PEER_BOT_IDS or DISCORD_MASTER_BOT_ID). Fails closed on unknown bots.
+discord_is_trusted_peer_bot() {
+    local uid="${1:-}"
+    _ds_valid_snowflake "$uid" || return 1
+    local p_ids="${DISCORD_PEER_BOT_IDS:-}" m_id="${DISCORD_MASTER_BOT_ID:-}"
+    if [ -z "$p_ids" ] && [ -z "$m_id" ]; then
+        local gd="${GEORGE_DIR:-${LODGE_DIR:-$HOME/blue-lodge}/.george}"
+        local cfg="$gd/configs/lodge.conf"
+        [ ! -f "$cfg" ] && [ -f "$gd/lodge.conf" ] && cfg="$gd/lodge.conf"
+        if [ -f "$cfg" ]; then
+            p_ids=$(grep -E '^[[:space:]]*DISCORD_PEER_BOT_IDS=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"'[:space:]")
+            m_id=$(grep -E '^[[:space:]]*DISCORD_MASTER_BOT_ID=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"'[:space:]")
+        fi
+    fi
+    local peers=",${p_ids}${m_id:+,$m_id},"
+    [[ "$peers" == *",$uid,"* ]] && return 0
+    return 1
+}
+
+# discord_user_trusted <author_id> [author] [role_ids_csv] — owner, auto-trusted peer bot,
+# or effective tier_3 / reputation >= ops min.
 # Fails closed: invalid id, missing reputation DB or unparsable score => untrusted.
 discord_user_trusted() {
     local uid="${1:-}" author="${2:-}" roles="${3:-}"
     local min="${DISCORD_OPS_MIN_REPUTATION:-}"
     if declare -f discord_is_owner &>/dev/null && discord_is_owner "$uid" "$author"; then return 0; fi
+    if discord_is_trusted_peer_bot "$uid"; then
+        local pmode
+        pmode=$(discord_peer_tool_trust_mode)
+        if [ "$pmode" = "full_trust" ] || [ "$pmode" = "ops_only" ]; then
+            return 0
+        fi
+    fi
     _ds_valid_snowflake "$uid" || return 1
     if [ -z "$min" ] && declare -f reputation_tier_min_score &>/dev/null; then
         min=$(reputation_tier_min_score "tier_3" 2>/dev/null || echo 50)
@@ -243,7 +292,25 @@ discord_select_run_profile() {
             echo "social"
             return 0
         fi
-    elif discord_user_trusted "$uid" "$author"; then
+    elif discord_is_trusted_peer_bot "$uid"; then
+        local _pt_mode
+        _pt_mode=$(discord_peer_tool_trust_mode)
+        if [ "$_pt_mode" = "full_trust" ]; then
+            # Auto-trusted sovereign peer node: full tool access across all follow-up turns
+            if [ "$is_crypto_intent" -eq 1 ]; then
+                echo "social+ops+crypto"
+            else
+                echo "social+ops"
+            fi
+            return 0
+        elif [ "$_pt_mode" = "ops_only" ]; then
+            echo "social+ops"
+            return 0
+        fi
+        # reputation_gated falls through to standard Judgment Ledger rules below
+    fi
+
+    if discord_user_trusted "$uid" "$author"; then
         # If trusted non-owner mentions crypto, do NOT grant crypto tools!
         if [ "$is_crypto_intent" -eq 1 ]; then
             echo "social"
@@ -269,6 +336,10 @@ discord_select_run_profile() {
 discord_reward_turn() {
     local uid="${1:-}" author="${2:-}" min="${DISCORD_OPS_MIN_REPUTATION:-}" row score
     _ds_valid_snowflake "$uid" || return 0
+    # Skip passive reputation mutations for auto-trusted sibling peer nodes
+    if discord_is_trusted_peer_bot "$uid" && [ "$(discord_peer_tool_trust_mode)" != "reputation_gated" ]; then
+        return 0
+    fi
     if [ -z "$min" ] && declare -f reputation_tier_min_score &>/dev/null; then
         min=$(reputation_tier_min_score "tier_3" 2>/dev/null || echo 50)
     fi

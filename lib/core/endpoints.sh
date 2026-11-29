@@ -8,7 +8,16 @@
 LODGE_DIR="${LODGE_DIR:-$HOME/blue-lodge}"
 GEORGE_DIR="${GEORGE_DIR:-${LODGE_DIR}/.george}"
 ENDPOINTS_CONF="${ENDPOINTS_CONF:-$GEORGE_DIR/endpoints.conf}"
+ENDPOINTS_JSON="${ENDPOINTS_JSON:-$GEORGE_DIR/endpoints.json}"
 [ -f "$LODGE_DIR/lib/ui/ui.sh" ] && source "$LODGE_DIR/lib/ui/ui.sh"
+
+_endpoints_py() {
+    if [ -x "$LODGE_DIR/.venv/bin/python" ]; then
+        echo "$LODGE_DIR/.venv/bin/python"
+    else
+        echo "python3"
+    fi
+}
 
 # ── Probe Cache Table (key=tier, value="status:timestamp") ───────────
 declare -A _ENDPOINT_PROBE_CACHE 2>/dev/null || true
@@ -108,6 +117,13 @@ endpoints_init() {
     OBJECTIVE_CLONE_WORKER="${OBJECTIVE_CLONE_WORKER:-1,3}"
     OBJECTIVE_PHYTOLOGY="${OBJECTIVE_PHYTOLOGY:-1,3}"
     ENDPOINTS_LOCK_ROLES="${ENDPOINTS_LOCK_ROLES:-1}"
+
+    # Sync node compute class from endpoints.json v2 if present and not overridden by env
+    if [ -z "${LODGE_COMPUTE_CLASS:-}" ] && [ -f "$ENDPOINTS_JSON" ] && command -v jq &>/dev/null; then
+        LODGE_COMPUTE_CLASS=$(jq -r '.node_profile.compute_class // "full_compute"' "$ENDPOINTS_JSON" 2>/dev/null || echo "full_compute")
+        export LODGE_COMPUTE_CLASS
+    fi
+    LODGE_COMPUTE_CLASS="${LODGE_COMPUTE_CLASS:-full_compute}"
 }
 
 # ── Objective-to-Endpoint Resolution & Assignment ────────────────────
@@ -775,4 +791,123 @@ endpoints_status_json() {
             '. += [{tier: ($t|tonumber), name: $name, url: $url, model: $model, hardware: $hw, context: ($ctx|tonumber), enabled: (($en|tonumber) == 1), online: $online, active: $active, fifo_idle: $fifo_idle}]' 2>/dev/null || echo "$json")
     done
     echo "$json"
+}
+
+# ═══════════════════════════════════════════════════════════════════════════
+# v2 Named Multi-Endpoint Store & 4-Class Node Fabric Integration
+# ═══════════════════════════════════════════════════════════════════════════
+
+endpoints_probe_named() {
+    local ep_id="$1"
+    local timeout="${2:-3}"
+    local py; py=$(_endpoints_py)
+    local out
+    out=$(GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoint_bench.py" probe "$ep_id" --timeout "$timeout" 2>/dev/null || echo '{}')
+    [ "$(echo "$out" | jq -r '.online // false' 2>/dev/null)" = "true" ]
+}
+
+endpoints_select_named() {
+    local ep_id="$1"
+    local no_probe="${2:-}"
+    local py; py=$(_endpoints_py)
+    local raw
+    raw=$(GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoints_store.py" get "$ep_id" 2>/dev/null || echo '{}')
+    if [ "$(echo "$raw" | jq -r '.status // "error"' 2>/dev/null)" != "ok" ]; then
+        return 1
+    fi
+    local ep_json
+    ep_json=$(echo "$raw" | jq -c '.endpoint')
+    if [ "$no_probe" != "--no-probe" ]; then
+        endpoints_probe_named "$ep_id" 3 || return 1
+    fi
+
+    export ACTIVE_ENDPOINT_ID="$ep_id"
+    export ACTIVE_ENDPOINT_NAME="$(echo "$ep_json" | jq -r '.label // .id')"
+    export ACTIVE_ENDPOINT_KIND="$(echo "$ep_json" | jq -r '.kind // "standalone_shared"')"
+    export ACTIVE_ENDPOINT_PROVIDER="$(echo "$ep_json" | jq -r '.provider // "llama.cpp"')"
+    export ACTIVE_ENDPOINT_URL="$(echo "$ep_json" | jq -r '.url // ""')"
+    export ACTIVE_ENDPOINT_MODEL="$(echo "$ep_json" | jq -r '.model // ""')"
+    export ACTIVE_ENDPOINT_CONTEXT="$(echo "$ep_json" | jq -r '.context_window // 32768')"
+    export ACTIVE_ENDPOINT_MAX_TOKENS="$(echo "$ep_json" | jq -r '.max_tokens // 24576')"
+    export ACTIVE_ENDPOINT_COMPACT_TOKENS="$(echo "$ep_json" | jq -r '.compact_tokens // 20000')"
+    export ACTIVE_ENDPOINT_TIMEOUT="$(echo "$ep_json" | jq -r '.timeout // 900')"
+    export ACTIVE_ENDPOINT_TEMPERATURE="$(echo "$ep_json" | jq -r '.temperature // 0.7')"
+    export ACTIVE_ENDPOINT_TOP_P="$(echo "$ep_json" | jq -r '.top_p // 0.95')"
+    export ACTIVE_ENDPOINT_AUTH_SECRET_REF="$(echo "$ep_json" | jq -r '.auth.secret_ref // ""')"
+    export ACTIVE_ENDPOINT_TLS_CA="$(echo "$ep_json" | jq -r '.tls.ca_file // ""')"
+    export ACTIVE_ENDPOINT_TLS_CERT="$(echo "$ep_json" | jq -r '.tls.cert_file // ""')"
+    export ACTIVE_ENDPOINT_TLS_KEY="$(echo "$ep_json" | jq -r '.tls.key_file // ""')"
+    export ACTIVE_ENDPOINT_LODGE_WEB_URL="$(echo "$ep_json" | jq -r '.lodge_web_url // ""')"
+    export ACTIVE_ENDPOINT_CONCURRENCY_MODE="$(echo "$ep_json" | jq -r '.concurrency.mode // "exclusive_1slot"')"
+    export ACTIVE_ENDPOINT_MAX_SLOTS="$(echo "$ep_json" | jq -r '.concurrency.max_slots // 1')"
+    export ACTIVE_ENDPOINT_LEASE_TRANSPORT="$(echo "$ep_json" | jq -r '.concurrency.lease_transport // "auto"')"
+    export ACTIVE_ENDPOINT_ARBITER_NODE="$(echo "$ep_json" | jq -r '.concurrency.arbiter_node // ""')"
+    local _th
+    _th=$(echo "$ep_json" | jq -r '.tier_hint // ""')
+    [ -n "$_th" ] && export ACTIVE_TIER="$_th"
+    [ -n "$ACTIVE_ENDPOINT_URL" ] && export LLAMA_CPP_URL="$ACTIVE_ENDPOINT_URL"
+    if [ -n "$ACTIVE_ENDPOINT_MODEL" ]; then
+        export LODGE_MODEL="$ACTIVE_ENDPOINT_MODEL"
+        export LODGE_MODEL_PRIMARY="$ACTIVE_ENDPOINT_MODEL"
+    fi
+    if declare -f limits_scale_for_context &>/dev/null; then
+        limits_scale_for_context "$ACTIVE_ENDPOINT_CONTEXT" 2>/dev/null || true
+    fi
+    return 0
+}
+
+endpoints_resolve_v2() {
+    local obj="${1:-interactive}"
+    local probe_flag="${2:-}"
+    local py; py=$(_endpoints_py)
+    local online_arg=()
+    if [ "$probe_flag" = "--probe" ]; then
+        local online_csv
+        online_csv=$(GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoint_bench.py" probe-all --timeout 2 2>/dev/null \
+            | jq -r '[.results[]? | select(.online == true) | .id] | join(",")' 2>/dev/null || true)
+        online_arg=(--online "$online_csv")
+    fi
+    local res
+    res=$(GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoints_store.py" resolve "$obj" "${online_arg[@]}" 2>/dev/null || echo '{}')
+    local eid
+    eid=$(echo "$res" | jq -r '.endpoint_id // empty' 2>/dev/null)
+    [ -n "$eid" ] || return 1
+    local ekind eurl emod
+    ekind=$(echo "$res" | jq -r '.endpoint.kind // "standalone_shared"')
+    eurl=$(echo "$res" | jq -r '.endpoint.url // ""')
+    emod=$(echo "$res" | jq -r '.endpoint.model // ""')
+    printf '%s|%s|%s|%s\n' "$eid" "$ekind" "$eurl" "$emod"
+    return 0
+}
+
+endpoints_registry_json() {
+    local py; py=$(_endpoints_py)
+    GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoints_store.py" show 2>/dev/null
+}
+
+endpoints_bench() {
+    local ep_id="$1"; shift || true
+    local py; py=$(_endpoints_py)
+    GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoint_bench.py" bench "$ep_id" "$@"
+}
+
+endpoints_pin() {
+    local ep_id="${1:-}"
+    local py; py=$(_endpoints_py)
+    if [ -n "$ep_id" ]; then
+        GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoints_store.py" pin "$ep_id"
+    else
+        GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoints_store.py" pin
+    fi
+}
+
+endpoints_experiment() {
+    local action="${1:-list}"; shift || true
+    local py; py=$(_endpoints_py)
+    case "$action" in
+        save)         GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoints_store.py" exp-save "$@" ;;
+        activate|use) GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoints_store.py" exp-activate "$@" ;;
+        rollback)     GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoints_store.py" exp-rollback ;;
+        *)            GEORGE_DIR="$GEORGE_DIR" LODGE_DIR="$LODGE_DIR" "$py" "$LODGE_DIR/lib/core/endpoints_store.py" show | jq '{active_experiment, session_pin, experiments}' ;;
+    esac
 }

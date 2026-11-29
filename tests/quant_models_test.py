@@ -168,5 +168,112 @@ class TestRegularize(unittest.TestCase):
         self.assertEqual(g["l"][2], 1.0)
 
 
+class TestBacktestKPinAndGateVisibility(unittest.TestCase):
+    def test_what_if_pins_baseline_to_policy_k_on_k_sigma_override(self):
+        import sqlite3
+        from unittest.mock import patch
+        from lib.tools.quant import backtest as bt
+        from lib.tools.trading import policy, store
+        from lib.tools.quant import market_db as mdb
+
+        seen_pins = []
+
+        def _fake_bt_s2(asset, d, mcon, pol, size, fee, mode="limit", exit_mode=None):
+            p = pol["strategies"][bt.S2]
+            pin = p.get("_fixed_k_sigma")
+            seen_pins.append(pin)
+            # Simulate auto-tuner drift when unpinned (pin is None) vs fixed k
+            pnl = 10.0 if pin == 2.0 else (7.0 if pin == 2.5 else 5.0)
+            trip = {"t0": 1000.0, "exit_at": 2000.0, "status": "closed", "net_pnl_ada": pnl}
+            return {"asset": asset, "source": "pool_recorder", "windows": [{"k": pin or 1.5}], "trips": [trip], "stats": bt._stats([trip])}
+
+        fake_pol = {
+            "strategies": {
+                bt.S2: {"k_sigma": 2.0, "assets": ["NIGHT"], "entry_mode": "market", "exit_mode": "s1_maker"},
+                "S1_inventory_exit": {},
+            },
+            "fees": {"network_fee_ada": 0.2},
+            "capital": {"max_pool_impact_pct": 1.0},
+        }
+        fake_path = {"status": "ok", "source": "pool_recorder", "step_s": 300, "grid_t": np.array([0.0, 1000.0]), "grid_logp": np.array([0.0, 0.0])}
+        c1, c2 = sqlite3.connect(":memory:"), sqlite3.connect(":memory:")
+        try:
+            with patch.object(policy, "load_policy", return_value=fake_pol), \
+                 patch.object(store, "connect", return_value=c1), \
+                 patch.object(mdb, "connect", return_value=c2), \
+                 patch.object(bt, "load_path", return_value=fake_path), \
+                 patch.object(bt.signals, "_sim_size", return_value=400.0), \
+                 patch.object(bt.signals, "_fee_frac", return_value=0.003), \
+                 patch.object(bt, "backtest_s2", side_effect=_fake_bt_s2):
+                noop = bt.what_if(strategy="S2", assets=["NIGHT"], days=30, overrides={"k_sigma": 2.0})
+                self.assertEqual(seen_pins, [2.0, 2.0])
+                self.assertEqual(noop["delta_single_slot"]["net_total_ada"], 0.0)
+                self.assertEqual(noop["delta_single_slot"]["verdict"], "NEUTRAL")
+
+                seen_pins.clear()
+                c1_b, c2_b = sqlite3.connect(":memory:"), sqlite3.connect(":memory:")
+                with patch.object(store, "connect", return_value=c1_b), patch.object(mdb, "connect", return_value=c2_b):
+                    higher = bt.what_if(strategy="S2", assets=["NIGHT"], days=30, overrides={"k_sigma": 2.5})
+                self.assertEqual(seen_pins, [2.0, 2.5])
+                self.assertEqual(higher["delta_single_slot"]["net_total_ada"], -3.0)
+                self.assertEqual(higher["delta_single_slot"]["verdict"], "DEGRADES_NET_ADA")
+        finally:
+            try: c1.close()
+            except Exception: pass
+            try: c2.close()
+            except Exception: pass
+
+    def test_run_records_window_k_and_gate1_surfaces_it(self):
+        import sqlite3, tempfile
+        from unittest.mock import patch
+        from lib.tools.quant import backtest as bt
+        from lib.tools.trading import gates, policy, store
+        from lib.tools.quant import market_db as mdb
+
+        with tempfile.TemporaryDirectory() as td:
+            db_p = Path(td) / "trading.db"
+            init_con = sqlite3.connect(str(db_p))
+            init_con.executescript(store._SCHEMA)
+            init_con.close()
+
+            def _open_tdb():
+                c = sqlite3.connect(str(db_p))
+                c.row_factory = sqlite3.Row
+                return c
+
+            fake_pol = {
+                **policy.DEFAULT_POLICY,
+                "strategies": {
+                    **policy.DEFAULT_POLICY["strategies"],
+                    bt.S2: {**policy.DEFAULT_POLICY["strategies"][bt.S2], "k_sigma": 2.0, "assets": ["NIGHT"]},
+                },
+            }
+            fake_path = {"status": "ok", "source": "pool_recorder", "step_s": 300, "grid_t": np.array([1000.0, 2000.0]), "grid_logp": np.array([0.0, 0.0])}
+            fake_trips = [{"t0": 1000.0, "exit_at": 1500.0, "status": "closed", "net_pnl_ada": 5.0}]
+            fake_res = {
+                "asset": "NIGHT", "source": "pool_recorder", "size_ada": 400.0,
+                "windows": [{"test_start": 1, "k": 1.5}, {"test_start": 2, "k": 1.5}, {"test_start": 3, "k": 2.0}],
+                "trips": fake_trips, "stats": bt._stats(fake_trips),
+            }
+            with patch.object(policy, "load_policy", return_value=fake_pol), \
+                 patch.object(store, "connect", side_effect=_open_tdb), \
+                 patch.object(mdb, "connect", side_effect=lambda: sqlite3.connect(":memory:")), \
+                 patch.object(bt, "load_path", return_value=fake_path), \
+                 patch.object(bt.signals, "_sim_size", return_value=400.0), \
+                 patch.object(bt.signals, "_fee_frac", return_value=0.003), \
+                 patch.object(bt, "backtest_s2", return_value=fake_res):
+                bt.run([bt.S2], assets=["NIGHT"], record=True, days=30)
+
+            chk = _open_tdb()
+            try:
+                g1 = gates.gate1(chk, fake_pol, bt.S2)
+                self.assertIn("backtest_k_scored", g1)
+                self.assertEqual(g1["backtest_k_scored"]["policy_k_sigma"], 2.0)
+                self.assertEqual(g1["backtest_k_scored"]["k_counts"], {"1.5": 2, "2.0": 1})
+                self.assertEqual(g1["backtest_k_scored"]["by_asset"]["NIGHT"]["window_k"], [1.5, 1.5, 2.0])
+            finally:
+                chk.close()
+
+
 if __name__ == "__main__":
     unittest.main()

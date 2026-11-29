@@ -28,7 +28,7 @@ case "$CMD" in
         fi
 
         # Check / launch native Web sidecar if not running in container
-        if ! curl -s http://localhost:3000/api/status >/dev/null 2>&1; then
+        if ! curl -s --max-time 3 http://localhost:3000/api/status >/dev/null 2>&1; then
             echo "[+] Starting Sovereign Web UI sidecar (george-web)..."
             if [ -f "$LODGE_DIR/web/target/release/george-web" ]; then
                 nohup "$LODGE_DIR/web/target/release/george-web" >/dev/null 2>&1 &
@@ -37,6 +37,16 @@ case "$CMD" in
             fi
         else
             echo "[✓] george-web is already operational on http://localhost:3000"
+        fi
+
+        # Ensure Sovereign Swarm Daemon is running if node is enrolled in a ring
+        if [ -f "$LODGE_DIR/.george/swarm/state.json" ] && [ -f "$LODGE_DIR/lib/agents/swarm.sh" ]; then
+            if ! (source "$LODGE_DIR/lib/agents/swarm.sh" 2>/dev/null && swarm_daemon_status >/dev/null 2>&1); then
+                echo "[+] Starting Sovereign Swarm Daemon (mTLS MQTT)..."
+                (source "$LODGE_DIR/lib/agents/swarm.sh" 2>/dev/null && swarm_daemon_start) || true
+            else
+                echo "[✓] Sovereign Swarm Daemon is already operational"
+            fi
         fi
 
         # Optional: pre-warm MCP servers if --mcp or --all passed
@@ -56,8 +66,12 @@ case "$CMD" in
         fi
         ;;
     stop|down)
-        echo "[+] Stopping active autonomic cron sweeps & Tyler Canary daemon..."
-        curl -s -X POST http://localhost:3000/api/cron/daemon/stop >/dev/null 2>&1 || true
+        echo "[+] Stopping active autonomic cron sweeps, Swarm daemon & Tyler Canary daemon..."
+        curl -s --max-time 3 -X POST http://localhost:3000/api/cron/daemon/stop >/dev/null 2>&1 || true
+        if [ -f "$LODGE_DIR/lib/agents/swarm.sh" ]; then
+            (source "$LODGE_DIR/lib/agents/swarm.sh" 2>/dev/null && swarm_daemon_stop >/dev/null 2>&1) || true
+        fi
+        pkill -f "swarm_daemon.py serve" 2>/dev/null || true
         python3 "$LODGE_DIR/lib/tools/tyler_guardian.py" canary --action stop >/dev/null 2>&1 || true
 
         echo "[+] Gracefully stopping Sovereign Infrastructure..."
@@ -96,11 +110,18 @@ case "$CMD" in
             echo "[ ] Kokoro-82M / Piper ONNX voices: MISSING (run scripts/infra/ensure_tts_models.sh)"
         fi
         echo ""
-        echo "=== Sovereign Web Sidecar ==="
+        echo "=== Sovereign Web Sidecar & Swarm Daemon ==="
         if pgrep -f "george-web" >/dev/null 2>&1; then
             echo "[✓] george-web: RUNNING (PID $(pgrep -f "george-web" | head -1)) on http://localhost:3000"
         else
             echo "[ ] george-web: STOPPED"
+        fi
+        if [ -f "$LODGE_DIR/.george/swarm/daemon.pid" ] && kill -0 "$(cat "$LODGE_DIR/.george/swarm/daemon.pid" 2>/dev/null)" 2>/dev/null; then
+            echo "[✓] swarm_daemon: RUNNING (PID $(cat "$LODGE_DIR/.george/swarm/daemon.pid"))"
+        elif pgrep -f "swarm_daemon.py serve" >/dev/null 2>&1; then
+            echo "[✓] swarm_daemon: RUNNING (PID $(pgrep -f "swarm_daemon.py serve" | head -1))"
+        else
+            echo "[ ] swarm_daemon: STOPPED"
         fi
         echo ""
         echo "=== Registered MCP Servers ==="

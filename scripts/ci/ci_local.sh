@@ -11,7 +11,7 @@
 #   1: One or more gates failed
 
 set -u
-LODGE_DIR="${LODGE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+LODGE_DIR="${LODGE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 TARGET_SCOPE=""
 TARGET_TEST=""
 
@@ -28,15 +28,15 @@ echo "  Blue Lodge — Sovereign Local CI Gate (Barebones Runner)"
 echo "═══════════════════════════════════════════════════════════"
 
 # Gate 1: Shell Syntax & Integrity Check
-echo "[1/4] Verifying shell syntax across lib/, commands/, and tests/..."
+echo "[1/4] Verifying shell syntax across lib/, commands/, scripts/, and tests/..."
 syntax_failed=0
-for f in "$LODGE_DIR"/lib/*.sh "$LODGE_DIR"/commands/*.sh "$LODGE_DIR"/tests/*.sh; do
+while IFS= read -r f; do
     [ -f "$f" ] || continue
     if ! bash -n "$f"; then
         echo "  ✗ Syntax failure in $f"
         syntax_failed=1
     fi
-done
+done < <(find "$LODGE_DIR/lib" "$LODGE_DIR/commands" "$LODGE_DIR/scripts" "$LODGE_DIR/tests" -name '*.sh' -not -path '*/archive/*' -type f)
 
 if [ "$syntax_failed" -ne 0 ]; then
     echo "ERROR: Shell syntax verification failed!"

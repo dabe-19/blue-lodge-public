@@ -24,8 +24,11 @@ os.environ["GEORGE_DIR"] = os.path.join(_TMP, "george")
 from lib.tools import sovereign_fund as fund  # noqa: E402
 from lib.tools import sovereign_lending as lending  # noqa: E402
 from lib.tools import limit_order_forecaster as lof  # noqa: E402
-from lib.tools import polymarket_probability_arbitrageur as poly  # noqa: E402
 from lib.tools.wallet import policy as wpolicy  # noqa: E402
+try:
+    from lib.tools import polymarket_probability_arbitrageur as poly  # noqa: E402
+except ImportError:
+    poly = None
 
 
 def gbm_daily(n=200, sigma=0.04, seed=7, s0=1.0):
@@ -171,6 +174,7 @@ class TestPolicyLoanGuard(unittest.TestCase):
         self.assertFalse(wpolicy.check("george", "loan_disburse", 1000, destination=self.BORROWER)["allowed"])
 
 
+@unittest.skipIf(poly is None, "polymarket_probability_arbitrageur retired")
 class TestPolymarketBestLevels(unittest.TestCase):
     def test_best_bid_is_max_and_best_ask_is_min(self):
         # CLOB returns bids ascending and asks descending (worst first).

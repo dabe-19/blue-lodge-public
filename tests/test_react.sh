@@ -282,6 +282,70 @@ End of table.'
     assert_contains "$out" "End of table."
   }
 
+describe "_react_advance_honeydew_plan (premature DAG advancement regression, 2026-11-26)"
+  it "enforces depends_on barrier and blocks recall_search & folder-name 'test' from skipping Steps 2 and 3" && {
+    tmp_dir=$(mktemp -d)
+    mkdir -p "$tmp_dir/.george"
+    cat > "$tmp_dir/honeydew.json" <<'EOF'
+{
+  "primary_task": "McCabe cabin swarm test",
+  "items": [
+    {"id": 1, "task": "Retrieve local hunting weather, terrain, and route data using hunt_weather, hunt_topo, and hunt_routes.", "status": "pending", "depends_on": []},
+    {"id": 2, "task": "Generate a pre-flight Hybrid map with new landmarks and annotations using vision_analyze and hunt_render_map to prepare visual assets.", "status": "pending", "depends_on": [1]},
+    {"id": 3, "task": "Test the new MQTT swarm bridge by exchanging hunting data and map assets with Hiram to verify system functionality.", "status": "pending", "depends_on": [2]},
+    {"id": 4, "task": "Instruct Hiram to compile the report and DM the annotated map to the operator.", "status": "pending", "depends_on": [3]}
+  ]
+}
+EOF
+    session_dir="$tmp_dir"
+    # Turn 1: recall_search must NOT mark Step 2 done!
+    _react_advance_honeydew_plan "$tmp_dir" "recall_search" '{"query":"McCabe cabin"}' "results" >/dev/null 2>&1
+    s1=$(jq -r '.items[0].status' "$tmp_dir/honeydew.json")
+    s2=$(jq -r '.items[1].status' "$tmp_dir/honeydew.json")
+    s3=$(jq -r '.items[2].status' "$tmp_dir/honeydew.json")
+    assert_eq "$s1" "pending"
+    assert_eq "$s2" "pending"
+    assert_eq "$s3" "pending"
+
+    # bash_exec with path containing 'test' (mccabe_swarm_test) must NOT mark Step 3 done!
+    _react_advance_honeydew_plan "$tmp_dir" "bash_exec" '{"command":"OUT=.george/artifacts/mccabe_swarm_test; bash dispatch.sh hunt_weather"}' "ok" >/dev/null 2>&1
+    s1=$(jq -r '.items[0].status' "$tmp_dir/honeydew.json")
+    s2=$(jq -r '.items[1].status' "$tmp_dir/honeydew.json")
+    s3=$(jq -r '.items[2].status' "$tmp_dir/honeydew.json")
+    assert_eq "$s1" "pending"
+    assert_eq "$s2" "pending"
+    assert_eq "$s3" "pending"
+
+    # Explicit milestone_complete advances ONLY Step 1; then vision_analyze alone still does not skip multi-tool Step 2
+    _react_advance_honeydew_plan "$tmp_dir" "milestone_complete" '{"status":"success","summary":"Step 1 done"}' "MILESTONE_COMPLETE_ACKNOWLEDGED" >/dev/null 2>&1
+    assert_eq "$(jq -r '.items[0].status' "$tmp_dir/honeydew.json")" "done"
+    assert_eq "$(jq -r '.items[1].status' "$tmp_dir/honeydew.json")" "pending"
+    _react_advance_honeydew_plan "$tmp_dir" "vision_analyze" '{"image_path":"map.png"}' "looks good" >/dev/null 2>&1
+    assert_eq "$(jq -r '.items[1].status' "$tmp_dir/honeydew.json")" "pending"
+
+    unset session_dir
+    rm -rf "$tmp_dir"
+  }
+
+  it "still allows genuine test-runner commands and unblocked parallel-wave siblings to advance" && {
+    tmp_dir=$(mktemp -d)
+    cat > "$tmp_dir/honeydew.json" <<'EOF'
+{
+  "primary_task": "Parallel inspection and test run",
+  "items": [
+    {"id": 1, "task": "Inspect src/app.py to locate handler.", "status": "pending", "depends_on": []},
+    {"id": 2, "task": "Run regression test suite to verify fix.", "status": "pending", "depends_on": []}
+  ]
+}
+EOF
+    session_dir="$tmp_dir"
+    _react_advance_honeydew_plan "$tmp_dir" "bash_exec" '{"command":"pytest tests/test_app.py"}' "3 passed" >/dev/null 2>&1
+    assert_eq "$(jq -r '.items[0].status' "$tmp_dir/honeydew.json")" "pending"
+    assert_eq "$(jq -r '.items[1].status' "$tmp_dir/honeydew.json")" "done"
+    unset session_dir
+    rm -rf "$tmp_dir"
+  }
+
 test_end
 
 

@@ -257,6 +257,10 @@ command -v awk  &>/dev/null  || MISSING+=("gawk")
 command -v git  &>/dev/null  || MISSING+=("git")
 command -v sqlite3 &>/dev/null || MISSING+=("sqlite3")
 command -v rg &>/dev/null    || MISSING+=("ripgrep")
+command -v python3 &>/dev/null || MISSING+=("python3")
+(command -v mosquitto_pub &>/dev/null && command -v mosquitto_sub &>/dev/null) || MISSING+=("mosquitto-clients")
+command -v openssl &>/dev/null || MISSING+=("openssl")
+command -v ssh-keygen &>/dev/null || MISSING+=("openssh-client")
 
 if [ ${#MISSING[@]} -gt 0 ]; then
     warn "Missing: ${MISSING[*]}"
@@ -264,31 +268,43 @@ if [ ${#MISSING[@]} -gt 0 ]; then
     if [ "$IS_MACOS" -eq 1 ]; then
         # macOS: use Homebrew
         if command -v brew &>/dev/null; then
-            brew install "${MISSING[@]}" 2>/dev/null || warn "Some brew installs failed"
+            local_pkgs=()
+            for dep in "${MISSING[@]}"; do
+                case "$dep" in
+                    python3) local_pkgs+=("python") ;;
+                    mosquitto-clients) local_pkgs+=("mosquitto") ;;
+                    openssh-client) local_pkgs+=("openssh") ;;
+                    *) local_pkgs+=("$dep") ;;
+                esac
+            done
+            brew install "${local_pkgs[@]}" 2>/dev/null || warn "Some brew installs failed"
         else
             warn "Homebrew not found — install from https://brew.sh then run install.sh again"
             warn "Or install manually: ${MISSING[*]}"
         fi
     elif [ "$IS_ISH" -eq 1 ] || command -v apk &>/dev/null; then
-        # iSH / Alpine: use apk; sqlite3 package is 'sqlite'
+        # iSH / Alpine: use apk
         local_pkgs=()
         for dep in "${MISSING[@]}"; do
-            if [ "$dep" = "sqlite3" ]; then
-                local_pkgs+=("sqlite")
-            else
-                local_pkgs+=("$dep")
-            fi
+            case "$dep" in
+                sqlite3) local_pkgs+=("sqlite") ;;
+                openssh-client) local_pkgs+=("openssh-keygen") ;;
+                *) local_pkgs+=("$dep") ;;
+            esac
         done
         apk add --no-cache "${local_pkgs[@]}"
     elif [ "$IS_TERMUX" -eq 1 ] && [ "$IS_PROOT" -eq 0 ]; then
-        # Native Termux uses 'sqlite' not 'sqlite3' as the package name
+        # Native Termux package names (enables full Swarm v2.4 mTLS + Dialogue + code_sync!)
         local_pkgs=()
         for dep in "${MISSING[@]}"; do
-            if [ "$dep" = "sqlite3" ]; then
-                local_pkgs+=("sqlite")
-            else
-                local_pkgs+=("$dep")
-            fi
+            case "$dep" in
+                sqlite3) local_pkgs+=("sqlite") ;;
+                python3) local_pkgs+=("python") ;;
+                mosquitto-clients) local_pkgs+=("mosquitto") ;;
+                openssl) local_pkgs+=("openssl-tool") ;;
+                openssh-client) local_pkgs+=("openssh") ;;
+                *) local_pkgs+=("$dep") ;;
+            esac
         done
         pkg install -y "${local_pkgs[@]}"
     elif command -v apt &>/dev/null; then
@@ -304,7 +320,13 @@ if [ ${#MISSING[@]} -gt 0 ]; then
         exit 1
     fi
 fi
-ok "Dependencies ready"
+ok "Dependencies ready (including core Swarm v2.4 binaries)"
+
+# Auto-seed .george/ecotype_manifest.json based on detected platform/capabilities (non-destructive)
+if command -v python3 &>/dev/null && [ -f "$LODGE_DIR/lib/core/ecotype_probe.py" ]; then
+    LODGE_DIR="$LODGE_DIR" GEORGE_DIR="${GEORGE_CONFIG_DIR:-$LODGE_DIR/.george}" \
+        python3 "$LODGE_DIR/lib/core/ecotype_probe.py" auto-seed >/dev/null 2>&1 || true
+fi
 
 # ── 1b. Optional: PDF text extraction ────────────────────────
 # pdftotext (poppler-utils) lets /web read PDF documents.
@@ -433,6 +455,30 @@ if ! command -v mosquitto_pub &>/dev/null; then
         fi
     else
         info "Skipped — /mqtt commands will not be available"
+    fi
+fi
+
+# ── 1c-2. Optional: Hugging Face Hub & Storage Bucket Sync ───
+# huggingface-hub>=1.5.0 enables downloading gated base models and archiving
+# promoted SVD-32 LoRA adapters to private Hugging Face repos or Storage Buckets.
+if [ -x "$LODGE_DIR/.venv/bin/python" ] && ! "$LODGE_DIR/.venv/bin/python" -c "import huggingface_hub" >/dev/null 2>&1; then
+    printf "\n"
+    info "Optional: huggingface-hub enables Model Hub downloads and private HF Repo/Bucket adapter backups."
+    info "Without it, local inference and Google Drive backups still work normally."
+    printf "  Install optional huggingface-hub (>=1.5.0) into .venv? [y/N] "
+    read -r _install_hf
+    if [[ "$_install_hf" =~ ^[Yy] ]]; then
+        if command -v uv &>/dev/null; then
+            (cd "$LODGE_DIR" && uv pip install --python "$LODGE_DIR/.venv/bin/python" "huggingface-hub>=1.5.0") \
+                && ok "huggingface-hub installed into .venv (pyproject extra: [hf])" \
+                || warn "huggingface-hub install failed — install later via: uv sync --extra hf"
+        else
+            "$LODGE_DIR/.venv/bin/python" -m pip install -q "huggingface-hub>=1.5.0" \
+                && ok "huggingface-hub installed into .venv" \
+                || warn "huggingface-hub install failed — install later via: uv sync --extra hf"
+        fi
+    else
+        info "Skipped — install anytime later with: uv sync --extra hf (or --extra train)"
     fi
 fi
 

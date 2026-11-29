@@ -74,6 +74,11 @@ pause_george() {
     mkdir -p "$LODGE_DIR/.george"
     touch "$LODGE_DIR/.george/.game_mode"
 
+    # 0. Notify sovereign swarm & local FIFO lease slots of Game Mode STANDBY
+    if [ -f "$LODGE_DIR/lib/agents/swarm.sh" ]; then
+        ( source "$LODGE_DIR/lib/agents/swarm.sh" 2>/dev/null && swarm_peer_standby "game_mode" >/dev/null 2>&1 ) || true
+    fi
+
     # 1. Switch autonomic cron daemon into Game Mode Standby (skips GPU/LLM sweeps,
     #    keeps zero-GPU crypto corridor watchers like pool_recorder & cardano_order_poll alive)
     echo "[1/4] Switching George autonomic cron daemon to Game Mode Standby (zero-GPU crypto watchers stay live)..."
@@ -214,6 +219,8 @@ resume_george() {
 
     # 1. Restore inference (k3s deployment or Docker container)
     echo "[1/4] Restoring inference (k3s deploy/$K8S_INF_DEPLOY / docker inference)..."
+    # Clear sovereign swarm STANDBY once GPU inference resumes
+    trap 'if [ -f "$LODGE_DIR/lib/agents/swarm.sh" ]; then ( source "$LODGE_DIR/lib/agents/swarm.sh" 2>/dev/null && swarm_peer_resume >/dev/null 2>&1 ) || true; fi' RETURN
     local _health_url
     _health_url=$(_gm_health_url)
     local _is_k8s=0

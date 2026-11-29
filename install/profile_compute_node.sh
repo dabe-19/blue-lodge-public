@@ -30,9 +30,9 @@ if [ ! -d "$LODGE_DIR/.venv" ]; then
     }
 fi
 
-info "Installing training, inference & Neural TTS (Kokoro-82M / Piper / CastV2) tools into .venv..."
+info "Installing training, inference, Swarm mTLS & Neural TTS tools into .venv..."
 "$LODGE_DIR/.venv/bin/pip" install --quiet --upgrade pip
-"$LODGE_DIR/.venv/bin/pip" install --quiet google-colab-cli PyYAML gguf requests kokoro-onnx piper-tts pychromecast soundfile onnxruntime scipy numpy
+"$LODGE_DIR/.venv/bin/pip" install --quiet cryptography google-auth google-auth-oauthlib google-colab-cli PyYAML gguf requests kokoro-onnx piper-tts pychromecast soundfile onnxruntime scipy numpy
 
 # 2b. Verify / download Sovereign Neural TTS ONNX voice models & Kali Linux Tyler container
 bash "$LODGE_DIR/scripts/infra/ensure_tts_models.sh" || warn "TTS model bootstrap skipped (offline?)"
@@ -41,7 +41,8 @@ if command -v docker &>/dev/null; then
 fi
 
 # 3. Configure lodge.conf for Sovereign PRISM Dual-GPU
-CONF_FILE="$LODGE_DIR/.george/lodge.conf"
+mkdir -p "$LODGE_DIR/.george/configs"
+CONF_FILE="$LODGE_DIR/.george/configs/lodge.conf"
 cat >> "$CONF_FILE" << EOF
 
 # ── Sovereign Compute Node Profile ──

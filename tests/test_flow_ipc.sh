@@ -121,7 +121,7 @@ wait "$_svc" 2>/dev/null   # service served its 2 requests and exited
 _t0=$(date +%s)
 flow_ipc_request "late focus" 2; _late=$?
 _t1=$(date +%s)
-assert_ne "$_late" "0" "request without a service fails cleanly"
+assert_neq "$_late" "0" "request without a service fails cleanly"
 assert_eq "$_late" "124" "failure code is IPC_ERR_AWAIT_TIMEOUT (124)"
 assert_eq "$(( (_t1 - _t0) < 6 ))" "1" "failure returned in <6s (non-blocking)"
 

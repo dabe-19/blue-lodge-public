@@ -107,36 +107,48 @@ context_engine_build() {
         return 0
     fi
 
-    # Helper: build <semantic_recall_and_journal> block for any profile
-    local _recall_block="<semantic_recall_and_journal>\n"
-    local _recall_injected=0
-    local _op_notes_file="${GEORGE_DIR:-$workdir/.george}/operator_notes.md"
-    if [ -f "$_op_notes_file" ] && [ -s "$_op_notes_file" ]; then
-        local _op_notes
-        _op_notes=$(head -n 40 "$_op_notes_file" 2>/dev/null)
-        if [ -n "$_op_notes" ]; then
-            _recall_block+="## Operator & Household Notes (.george/operator_notes.md):\n$(_ce_raw "$_op_notes")\n\n"
-            _recall_injected=1
+    # Only build <_recall_block> for social/chat/social+ops profiles (default ReAct builds its own
+    # tiered recall/journal/scene_consume blocks at Tier 3 below — avoiding double-parsing 9MB journal.md!).
+    local _recall_block=""
+    if [ "$profile" = "social" ] || [ "$profile" = "chat" ] || [ "$profile" = "social+ops" ] || [ "$profile" = "social_ops" ] || [ "$profile" = "social+engineer" ]; then
+        _recall_block="<semantic_recall_and_journal>\n"
+        local _recall_injected=0
+        local _op_notes_file="${GEORGE_DIR:-$workdir/.george}/operator_notes.md"
+        if [ -f "$_op_notes_file" ] && [ -s "$_op_notes_file" ]; then
+            local _op_notes
+            _op_notes=$(head -n 40 "$_op_notes_file" 2>/dev/null)
+            if [ -n "$_op_notes" ]; then
+                _recall_block+="## Operator & Household Notes (.george/operator_notes.md):\n$(_ce_raw "$_op_notes")\n\n"
+                _recall_injected=1
+            fi
         fi
-    fi
-    if [ -n "$goal" ] && declare -f recall_available &>/dev/null && recall_available; then
-        local _sem_notes
-        _sem_notes=$(recall_search_context "$goal" 5 420 2>/dev/null)
-        if [ -n "$_sem_notes" ]; then
-            _recall_block+="## Recalled Historical Knowledge (recall.db & episodic stores):\n$(_ce_raw "$_sem_notes")\n\n"
-            _recall_injected=1
+        if [ -n "$goal" ] && declare -f recall_available &>/dev/null && recall_available; then
+            local _sem_notes
+            _sem_notes=$(recall_search_context "$goal" 5 420 2>/dev/null)
+            if [ -n "$_sem_notes" ]; then
+                _recall_block+="## Recalled Historical Knowledge (recall.db & episodic stores):\n$(_ce_raw "$_sem_notes")\n\n"
+                _recall_injected=1
+            fi
         fi
-    fi
-    if declare -f journal_read &>/dev/null; then
-        local _rec_journal
-        _rec_journal=$(journal_read 3 2>/dev/null)
-        if [ -n "$_rec_journal" ] && [ "$_rec_journal" != "(no recent journal entries)" ]; then
-            _recall_block+="## Recent Journal Reflections:\n$(_ce_raw "$_rec_journal")\n"
-            _recall_injected=1
+        if [ -n "$goal" ] && declare -f scene_consume &>/dev/null; then
+            local _wj_present
+            _wj_present=$(scene_consume "$goal" 2>/dev/null || true)
+            if [ -n "$_wj_present" ]; then
+                _recall_block+="## Specious Present (William James associative fringe):\n$(_ce_raw "$_wj_present")\n\n"
+                _recall_injected=1
+            fi
         fi
+        if declare -f journal_read &>/dev/null; then
+            local _rec_journal
+            _rec_journal=$(journal_read 3 2>/dev/null)
+            if [ -n "$_rec_journal" ] && [ "$_rec_journal" != "(no recent journal entries)" ]; then
+                _recall_block+="## Recent Journal Reflections:\n$(_ce_raw "$_rec_journal")\n"
+                _recall_injected=1
+            fi
+        fi
+        [ "$_recall_injected" -eq 0 ] && _recall_block+="(no pre-indexed recall matches; call recall_search or journal_read for deeper search)\n"
+        _recall_block+="</semantic_recall_and_journal>\n"
     fi
-    [ "$_recall_injected" -eq 0 ] && _recall_block+="(no pre-indexed recall matches; call recall_search or journal_read for deeper search)\n"
-    _recall_block+="</semantic_recall_and_journal>\n"
 
     # ── Fast Conversational Context for Pure Social Chat ─────────────────
     # Ultra-lean prompt for casual dialogue (greetings, jokes, brief questions).
@@ -336,6 +348,35 @@ context_engine_build() {
             out+="- AST Structural Intelligence: code_outline, code_symbol_get, code_validate\n"
         fi
         out+="</tool_manifest>\n\n"
+    fi
+
+    # 2b. Compact Cross-Agent Idle Swarm Helper Awareness (zero-network local peers.json read, < 60 tokens)
+    if [ "${SWARM_CONTEXT_CAPABILITY_HINT:-1}" = "1" ] && [ "${SWARM_HOP_TTL:-2}" -gt 0 ] 2>/dev/null; then
+        local _sw_peers="${GEORGE_DIR:-$LODGE_DIR/.george}/swarm/peers.json"
+        if [ -f "$_sw_peers" ] && command -v jq &>/dev/null; then
+            local _sw_now _sw_hints
+            _sw_now=$(date +%s)
+            _sw_hints=$(jq -r --argjson now "$_sw_now" '
+                [(.peers // {} | to_entries[]?.value)]
+                | map(select(
+                    (.state // "online") == "online"
+                    and ((.last_seen // 0) == 0 or ($now - (.last_seen // 0)) <= 120)
+                    and (.compute_telemetry.helper_status.willing_to_help // false) == true
+                ))
+                | map(
+                    "- " + (.node_id // "peer")
+                    + " [IDLE " + ((.compute_telemetry.fifo_status.gpu_idle_sec // 0) | tostring) + "s · ~"
+                    + ((.compute_telemetry.tok_per_sec // .compute_telemetry.estimated_tok_per_sec // "?") | tostring) + " tok/s · "
+                    + "classes=" + ((.compute_telemetry.helper_status.offloadable_classes // []) | join(",")) + " · "
+                    + "tools=" + ((.compute_telemetry.structured_capabilities.tools // .compute_telemetry.capabilities // []) | join(","))
+                    + "]"
+                )
+                | .[0:3] | join("\n")
+            ' "$_sw_peers" 2>/dev/null || true)
+            if [ -n "$_sw_hints" ]; then
+                out+="<swarm_idle_helpers>\nIdle Swarm peer(s) ready to absorb stateless work via swarm_delegate_task(peer=\"auto\", workload_class=\"...\", delivery_mode=\"backchannel\"):\n${_sw_hints}\n(Never offload node-bound domains: sdr, lan_security, capital_execution, local_discord, smart_home_cast.)\n</swarm_idle_helpers>\n\n"
+            fi
+        fi
     fi
 
     # 3. Operational Protocol & Workflow Planning

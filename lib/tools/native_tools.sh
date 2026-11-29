@@ -78,7 +78,7 @@ copilot_engine_available() {
 native_tools_get_all_schemas() {
     local all_tools="$_NATIVE_CORE_TOOLS"
     local _merged_cache="${MERGED_TOOLS_CACHE:-${GEORGE_DIR:-$LODGE_DIR/.george}/cache/merged_tools.json}"
-    if [ -f "$_merged_cache" ] && [ -s "$_merged_cache" ]; then
+    if [ -f "$_merged_cache" ] && [ -s "$_merged_cache" ] && [ "$_merged_cache" -nt "$_NATIVE_SCHEMA_PATH" ]; then
         all_tools=$(cat "$_merged_cache")
     fi
 
@@ -198,18 +198,22 @@ native_tools_get_schemas() {
     local _eman="${ECOTYPE_MANIFEST:-${GEORGE_DIR:-$LODGE_DIR/.george}/ecotype_manifest.json}"
     if [ -f "$_eman" ]; then
         local _disabled_pat=""
-        local _dex_en _fund_en _sdr_en _tyler_en _cast_en
+        local _dex_en _fund_en _sdr_en _tyler_en _cast_en _docker_en _train_en
         _dex_en=$(jq -r 'if .builtins["sovereign-dex"].enabled == false then "false" else "true" end' "$_eman" 2>/dev/null || echo "true")
         _fund_en=$(jq -r 'if .builtins["sovereign-fund"].enabled == false then "false" else "true" end' "$_eman" 2>/dev/null || echo "true")
         _sdr_en=$(jq -r 'if .builtins["sdr-radio-lab"].enabled == false then "false" else "true" end' "$_eman" 2>/dev/null || echo "true")
         _tyler_en=$(jq -r 'if .builtins["the-tyler"].enabled == false then "false" else "true" end' "$_eman" 2>/dev/null || echo "true")
         _cast_en=$(jq -r 'if .builtins["smart-home-cast"].enabled == false then "false" else "true" end' "$_eman" 2>/dev/null || echo "true")
+        _docker_en=$(jq -r 'if .builtins["docker-sandboxes"].enabled == false then "false" else "true" end' "$_eman" 2>/dev/null || echo "true")
+        _train_en=$(jq -r 'if .builtins["training-lab"].enabled == false then "false" else "true" end' "$_eman" 2>/dev/null || echo "true")
         [ "$_dex_en" = "false" ] && _disabled_pat+="${_disabled_pat:+|}crypto_(scan|plan|execute|backtest|analyze|forecast|chart|standing_order|swap)|cardano_.*|dolos_.*"
         [ "$_fund_en" = "false" ] && _disabled_pat+="${_disabled_pat:+|}polymarket_.*|lending_.*|fund_.*"
         [ "$_dex_en" = "false" ] && [ "$_fund_en" = "false" ] && _disabled_pat+="${_disabled_pat:+|}wallet_.*|crypto_(review|journal|send_ada)"
         [ "$_sdr_en" = "false" ] && _disabled_pat+="${_disabled_pat:+|}sdr_.*"
         [ "$_tyler_en" = "false" ] && _disabled_pat+="${_disabled_pat:+|}tyler_.*"
         [ "$_cast_en" = "false" ] && _disabled_pat+="${_disabled_pat:+|}google_home_.*"
+        [ "$_docker_en" = "false" ] && _disabled_pat+="${_disabled_pat:+|}sandbox_.*|container_exec|service_.*"
+        [ "$_train_en" = "false" ] && _disabled_pat+="${_disabled_pat:+|}train_.*"
         if [ -n "$_disabled_pat" ]; then
             res=$(echo "$res" | jq --arg pat "^(${_disabled_pat})$" '[.[] | select((.function.name | test($pat)) | not)]' 2>/dev/null || echo "$res")
         fi
@@ -250,7 +254,7 @@ _trading_bash_guard() {
 }
 
 # ── Composable Tool Bundles & Bedrock Taxonomy ────────────────────────
-_BEDROCK_TOOLS="bash_exec,slash_command_exec,phytology_manage,file_read,file_write,file_edit,file_append,pdf_read,recall_search,journal_read,journal_record,sdr_query,sdr_listen,tyler_lan_census,tyler_deep_fingerprint,tyler_traffic_inspect,tyler_vuln_audit,tyler_upnp_audit,tyler_set_trust,tyler_intervene,tyler_canary_trap,tyler_tshark_watch,tyler_immune_patrol,tyler_arp_shield,tyler_baseline_diff,tyler_kali_man,tyler_kali_exec,tyler_spelunk,tyler_wifi_spelunk,google_home_speak,workflow_plan,workflow_run,ask_operator,task_wait,tool_search,milestone_complete,subagent_spawn,subagent_status,subagent_await,subagent_reap"
+_BEDROCK_TOOLS="bash_exec,slash_command_exec,milestone_complete,tool_search,ask_operator,task_wait,file_read,file_write,file_edit,file_append,pdf_read,recall_search,journal_read,journal_record,swarm_peers,swarm_web_search,swarm_delegate_task,swarm_task_status,swarm_task_await,swarm_message,swarm_sync_peer,subagent_spawn,subagent_status,subagent_await,subagent_reap,workflow_plan,workflow_run,phytology_manage,sdr_query,sdr_listen,google_home_speak,tyler_lan_census,tyler_deep_fingerprint,tyler_traffic_inspect,tyler_vuln_audit,tyler_upnp_audit,tyler_set_trust,tyler_intervene,tyler_canary_trap,tyler_tshark_watch,tyler_immune_patrol,tyler_arp_shield,tyler_baseline_diff,tyler_kali_man,tyler_kali_exec,tyler_spelunk,tyler_wifi_spelunk"
 
 # ── Bedrock Tools Appendix for messages[1] ───────────────────────────
 native_tools_bedrock_appendix() {
@@ -259,9 +263,9 @@ native_tools_bedrock_appendix() {
     out+="The following core Bedrock tools are permanently mounted and available across all execution phases:\n"
     if declare -f native_tools_get_schemas &>/dev/null; then
         local b_schemas
-        local bedrock_list="bash_exec,slash_command_exec,file_read,file_write,file_edit,file_append,file_grep,dir_list,recall_search,journal_read,journal_record,sdr_query,sdr_listen,tyler_lan_census,tyler_deep_fingerprint,tyler_traffic_inspect,tyler_vuln_audit,tyler_upnp_audit,tyler_set_trust,tyler_intervene,tyler_canary_trap,tyler_tshark_watch,tyler_immune_patrol,tyler_arp_shield,tyler_baseline_diff,tyler_kali_man,tyler_kali_exec,tyler_spelunk,tyler_wifi_spelunk,google_home_speak,tool_search,milestone_complete"
+        local bedrock_list="bash_exec,slash_command_exec,file_read,file_write,file_edit,file_append,file_grep,dir_list,recall_search,journal_read,journal_record,sdr_query,sdr_listen,tyler_lan_census,tyler_deep_fingerprint,tyler_traffic_inspect,tyler_vuln_audit,tyler_upnp_audit,tyler_set_trust,tyler_intervene,tyler_canary_trap,tyler_tshark_watch,tyler_immune_patrol,tyler_arp_shield,tyler_baseline_diff,tyler_kali_man,tyler_kali_exec,tyler_spelunk,tyler_wifi_spelunk,google_home_speak,swarm_peers,swarm_web_search,swarm_delegate_task,swarm_task_status,swarm_task_await,swarm_message,swarm_sync_peer,tool_search,milestone_complete"
         if declare -f is_interactive_operator_session &>/dev/null && is_interactive_operator_session; then
-            bedrock_list="bash_exec,slash_command_exec,file_read,file_write,file_edit,file_append,file_grep,dir_list,recall_search,journal_read,journal_record,sdr_query,sdr_listen,tyler_lan_census,tyler_deep_fingerprint,tyler_traffic_inspect,tyler_vuln_audit,tyler_upnp_audit,tyler_set_trust,tyler_intervene,tyler_canary_trap,tyler_tshark_watch,tyler_immune_patrol,tyler_arp_shield,tyler_baseline_diff,tyler_kali_man,tyler_kali_exec,tyler_spelunk,tyler_wifi_spelunk,google_home_speak,ask_operator,tool_search,milestone_complete"
+            bedrock_list="bash_exec,slash_command_exec,file_read,file_write,file_edit,file_append,file_grep,dir_list,recall_search,journal_read,journal_record,sdr_query,sdr_listen,tyler_lan_census,tyler_deep_fingerprint,tyler_traffic_inspect,tyler_vuln_audit,tyler_upnp_audit,tyler_set_trust,tyler_intervene,tyler_canary_trap,tyler_tshark_watch,tyler_immune_patrol,tyler_arp_shield,tyler_baseline_diff,tyler_kali_man,tyler_kali_exec,tyler_spelunk,tyler_wifi_spelunk,google_home_speak,swarm_peers,swarm_web_search,swarm_delegate_task,swarm_task_status,swarm_task_await,swarm_message,swarm_sync_peer,ask_operator,tool_search,milestone_complete"
         fi
         b_schemas=$(native_tools_get_schemas "$bedrock_list" 2>/dev/null)
         if [ -n "$b_schemas" ] && [ "$b_schemas" != "[]" ]; then
@@ -343,7 +347,7 @@ native_tools_bundle_tools() {
             echo "wallet_status,wallet_balances,wallet_receive,wallet_send_preview,crypto_review,crypto_scan,crypto_plan,crypto_execute,crypto_standing_order,crypto_journal,crypto_backtest,operator_notify,operator_ask,crypto_analyze,crypto_forecast,crypto_chart,crypto_orders,crypto_place_limit,crypto_reclaim_order,pool_health,cardano_p2p_underwrite,polymarket_arbitrage,polymarket_scan,wallet_set_network,fund_treasury,fund_opportunities,fund_state,fund_ledger_add,lending_underwrite,lending_request,lending_service,lending_book"
             ;;
         +swarm|swarm)
-            echo "subagent_delegate,subagent_spawn,subagent_status,subagent_logs,subagent_diff,subagent_merge,subagent_reap,subagent_intervene,subagent_await"
+            echo "swarm_peers,swarm_web_search,swarm_delegate_task,swarm_task_status,swarm_task_await,swarm_message,swarm_sync_peer,subagent_delegate,subagent_spawn,subagent_status,subagent_logs,subagent_diff,subagent_merge,subagent_reap,subagent_intervene,subagent_await"
             ;;
         +models|models)
             echo "model_param_set,model_param_get,model_param_clear,model_endpoint_switch,model_endpoint_status,train_pantry,train_credits,train_forge,train_run_plan,train_run_start,train_run_status,train_run_collect_and_merge,train_adapter_hotswap,train_backup,reflexive_status,reflexive_toggle,reflexive_metacog_assess,reflexive_prompt_grade"
@@ -609,7 +613,7 @@ native_tools_resolve_profile() {
             return 0
             ;;
         default|"")
-            tool_list="bash_exec,slash_command_exec,phytology_manage,file_read,file_write,file_edit,file_append,pdf_read,sdr_query,sdr_listen,workflow_plan,workflow_run,ask_operator,task_wait,tool_search,milestone_complete,web_search,web_fetch,git_commit,git_push,file_grep,dir_list"
+            tool_list="bash_exec,slash_command_exec,phytology_manage,file_read,file_write,file_edit,file_append,pdf_read,sdr_query,sdr_listen,workflow_plan,workflow_run,ask_operator,task_wait,tool_search,milestone_complete,web_search,web_fetch,git_commit,git_push,file_grep,dir_list,swarm_peers,swarm_web_search,swarm_delegate_task,swarm_task_status,swarm_task_await,swarm_message,swarm_sync_peer"
             ;;
         *)
             local item
@@ -703,8 +707,19 @@ PY
         fi
     fi
 
+    # Pin profile-authorized essential meta, swarm, Discord, and explicitly requested crypto tools
+    # AHEAD of keyword-matched module priority_tools so module matches can NEVER evict
+    # milestone_complete, swarm_*, or crypto_* when MAX_PROFILE_TOOLS truncates the list.
+    # Because this intersects with $tool_list, restricted profiles (e.g. social_untrusted)
+    # NEVER gain tools they did not already authorize.
+    local _pinned_essential
+    _pinned_essential=$(echo "$tool_list" | tr ',' '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | grep -E '^(bash_exec|slash_command_exec|milestone_complete|tool_search|ask_operator|discord_send|discord_edit|discord_send_file|swarm_.*|crypto_.*|wallet_.*)$' | awk '!seen[$0]++' | tr '\n' ',' | sed 's/,$//')
+
     if [ -n "$priority_tools" ]; then
         tool_list="${priority_tools},${tool_list}"
+    fi
+    if [ -n "$_pinned_essential" ]; then
+        tool_list="${_pinned_essential},${tool_list}"
     fi
 
     # Enforce 76-tool maximum ceiling on initial profile resolution (configurable via MAX_PROFILE_TOOLS)
@@ -717,6 +732,28 @@ PY
         _deny_re=$(printf '%s' "$LODGE_LOOP_TOOLS_DENY" | tr ',' '|' | sed -E 's/^\|+//; s/\|+$//; s/\|+/|/g')
         if [ -n "$_deny_re" ]; then
             unique_tools=$(echo "$unique_tools" | tr ',' '\n' | grep -vxE "$_deny_re" | tr '\n' ',' | sed 's/,$//')
+        fi
+    fi
+
+    if [ -n "${SWARM_DIALOGUE_DISABLED_TOOLS:-}" ]; then
+        local _sw_den_item _sw_den_exp _sw_den_all=""
+        IFS=',' read -ra _sw_den_arr <<< "$SWARM_DIALOGUE_DISABLED_TOOLS"
+        for _sw_den_item in "${_sw_den_arr[@]}"; do
+            _sw_den_item=$(printf '%s' "$_sw_den_item" | tr -d '[:space:]')
+            [ -z "$_sw_den_item" ] && continue
+            if [[ "$_sw_den_item" == +* ]]; then
+                _sw_den_exp=$(native_tools_bundle_tools "$_sw_den_item" 2>/dev/null || true)
+                [ -n "$_sw_den_exp" ] && _sw_den_all="${_sw_den_all:+$_sw_den_all,}${_sw_den_exp}"
+            else
+                _sw_den_all="${_sw_den_all:+$_sw_den_all,}${_sw_den_item}"
+            fi
+        done
+        if [ -n "$_sw_den_all" ]; then
+            local _sw_den_re
+            _sw_den_re=$(printf '%s' "$_sw_den_all" | tr ',' '|' | sed -E 's/^\|+//; s/\|+$//; s/\|+/|/g')
+            if [ -n "$_sw_den_re" ]; then
+                unique_tools=$(echo "$unique_tools" | tr ',' '\n' | grep -vxE "$_sw_den_re" | tr '\n' ',' | sed 's/,$//')
+            fi
         fi
     fi
 
@@ -1368,9 +1405,19 @@ native_tools_dispatch() {
                 cmd="${cmd%%</output*}"
                 cmd="${cmd%%<tool_call*}"
                 cmd="${cmd%%<function*}"
-                # Direct slash command interception if model invokes slash command via bash_exec
+                # Reject empty or comment-only bash_exec calls immediately so stuck models
+                # cannot burn infinite exit-0 turns emitting `# apology` comments.
+                local _cmd_exec_lines
+                _cmd_exec_lines=$(printf '%s\n' "$cmd" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -vE '^(#|$)' || true)
                 local _tg_reason=""
-                if _tg_reason=$(_trading_bash_guard "$cmd"); then
+                if [ -z "$_cmd_exec_lines" ]; then
+                    local _mounted_list=""
+                    if [ -n "${AGENT_ACTIVE_SESSION_DIR:-}" ] && [ -f "$AGENT_ACTIVE_SESSION_DIR/active_tools.json" ]; then
+                        _mounted_list=$(jq -r '[.[].function.name] | join(", ")' "$AGENT_ACTIVE_SESSION_DIR/active_tools.json" 2>/dev/null || true)
+                    fi
+                    output="ERROR: NOOP_BASH_COMMAND — bash_exec received only comments or whitespace with no executable shell command. Do NOT write thoughts, apologies, or tool names as comments inside bash_exec; invoke a mounted native tool directly or run a real shell command.${_mounted_list:+ Mounted tools: [$_mounted_list]}"
+                    exit_code=1
+                elif _tg_reason=$(_trading_bash_guard "$cmd"); then
                     output="ERROR: blocked by trading policy guard: ${_tg_reason}"
                     exit_code=1
                 elif printf '%s\n' "$cmd" | grep -qiE '\bip[[:space:]]+(-[46][[:space:]]+)?(neigh|neighbor|n|route|r|link|l|addr|a|rule)[[:space:]]+(del|delete|flush|change|replace|set)\b' && \
@@ -1705,14 +1752,20 @@ $_ts_v_err
                 fi
                 ;;
             web_search)
-                local q cnt cat eng tr
+                local q qs cnt cat eng tr
                 q=$(echo "$args_json" | jq -r '.query // empty')
+                qs=$(echo "$args_json" | jq -c 'if (.queries | type) == "array" and (.queries | length) > 0 then .queries else empty end' 2>/dev/null || true)
                 cnt=$(echo "$args_json" | jq -r '.count // 5')
                 cat=$(echo "$args_json" | jq -r '.category // "general"')
                 eng=$(echo "$args_json" | jq -r '.engines // empty')
                 tr=$(echo "$args_json" | jq -r '.time_range // empty')
-                output=$(web_search "$q" "$cnt" "$cat" "$eng" "$tr" 2>&1)
-                exit_code=$?
+                if [ -n "$qs" ] && declare -f web_search_batch &>/dev/null; then
+                    output=$(web_search_batch "$qs" "$cnt" "$cat" "$eng" "$tr" 2>&1)
+                    exit_code=$?
+                else
+                    output=$(web_search "$q" "$cnt" "$cat" "$eng" "$tr" 2>&1)
+                    exit_code=$?
+                fi
                 ;;
             web_search_cross_section)
                 local q s_cnt p_cnt
@@ -1873,7 +1926,10 @@ $_ts_v_err
                 _tf_jrn=$(_arg .include_journal "false")
                 local -a _tf_args=("${LODGE_DIR}/scripts/training/forge.py" build --focus "$_tf_focus" --count "$_tf_count")
                 [ "$_tf_jrn" = "true" ] && _tf_args+=(--include-journal)
-                output=$("$_tpy" "${_tf_args[@]}" 2>&1 | tail -n 1); exit_code=$? ;;
+                local _tf_raw
+                _tf_raw=$("$_tpy" "${_tf_args[@]}" 2>&1)
+                exit_code=$?
+                output=$(printf '%s\n' "$_tf_raw" | tail -n 1) ;;
             train_run_plan)
                 local _tpy="${LODGE_DIR}/.venv/bin/python3"; [ ! -x "$_tpy" ] && _tpy="python3"
                 local _sp; _sp=$(_arg .spec_path)
@@ -2841,6 +2897,307 @@ or rewrite the file with file_write."
                 output=$("${_ws_cmd[@]}" 2>&1)
                 exit_code=$?
                 ;;
+            swarm_peers)
+                local _sw_py="python3"
+                local _sw_json
+                _sw_json=$("$_sw_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" peers-summary 2>&1)
+                exit_code=$?
+                if [ "$exit_code" -eq 0 ] && echo "$_sw_json" | jq -e '.self_node' >/dev/null 2>&1; then
+                    output=$(echo "$_sw_json" | jq -r '
+                        "=== SOVEREIGN SWARM PEERS & COMPUTE TELEMETRY ===\n" +
+                        "Routing Hint: \(.routing_hint)\n" +
+                        "Own Ring: \(.own_ring.slug // "none") (\(.own_ring.ring_id // "-")) · TLS=\(.own_ring.tls_mode // "none") · Policy=\(.peer_tool_trust // "full_trust")\n" +
+                        "Self: \(.self_node) [\(.self_compute_telemetry.compute_class // "full_compute")] · \(.self_compute_telemetry.gpu_summary // "CPU") · model=\(.self_compute_telemetry.active_model // "n/a") · ~\(.self_compute_telemetry.estimated_tok_per_sec // 0) tok/s (\(.self_compute_telemetry.speed_tier // "?")) · caps=[\((.self_compute_telemetry.structured_capabilities.tools // .self_compute_telemetry.capabilities // []) | join(","))] · modules=[\((.self_compute_telemetry.structured_capabilities.modules // []) | join(","))] · fifo=\(.self_compute_telemetry.fifo_status.gpu_status // "IDLE") · willing_to_help=\(.self_compute_telemetry.helper_status.willing_to_help // false) · \(.self_active_tasks_count) active task(s)\n" +
+                        "Online/Known Peers:\n" +
+                        (if (.peers | length) == 0 then "  (none)" else
+                            (.peers | map(
+                                "  - \(.node_id) [state=\(.state), rank=#\(.rank // "?"), class=\(.compute_class)] · " +
+                                "\(.compute_telemetry.gpu_summary // "unreported GPU") · " +
+                                "model=\(.compute_telemetry.active_model // "unreported") · " +
+                                "~\(.compute_telemetry.tok_per_sec // .compute_telemetry.estimated_tok_per_sec // "?") tok/s (\(.compute_telemetry.speed_tier // "?")) · " +
+                                (if ((.compute_telemetry.structured_capabilities.tools // .compute_telemetry.capabilities // []) | length) > 0 then "caps=[\((.compute_telemetry.structured_capabilities.tools // .compute_telemetry.capabilities // []) | join(","))] · " else "" end) +
+                                (if ((.compute_telemetry.structured_capabilities.modules // []) | length) > 0 then "modules=[\((.compute_telemetry.structured_capabilities.modules // []) | join(","))] · " else "" end) +
+                                (if ((.compute_telemetry.helper_status.offloadable_classes // []) | length) > 0 then "offload_classes=[\((.compute_telemetry.helper_status.offloadable_classes // []) | join(","))] · " else "" end) +
+                                "fifo=\(.compute_telemetry.fifo_status.gpu_status // "IDLE")(\(.compute_telemetry.fifo_status.gpu_idle_sec // 0)s idle) · " +
+                                "willing_to_help=\(.compute_telemetry.helper_status.willing_to_help // false) (quota=\(.compute_telemetry.helper_status.helper_quota_remaining // "?")) · " +
+                                "RTT=\(.ewma_rtt_ms // "?")ms · active=\(.active_tasks_count) task(s)"
+                            ) | join("\n"))
+                        end) +
+                        (if (.memberships | length) > 0 then
+                            "\nForeign Ring Memberships:\n" +
+                            (.memberships | map("  - \(.slug) (\(.ring_id)) · master=\(.master_node) · my_rank=#\(.assigned_rank) · \(.tls_mode)") | join("\n"))
+                        else "" end) +
+                        "\nRecommended Quick Search Peer: \(.recommended_quick_peer // "none")\nRecommended Heavy Task Peer: \(.recommended_heavy_peer // "none")"
+                    ' 2>/dev/null)
+                    [ -z "$output" ] && output="$_sw_json"
+                else
+                    output="$_sw_json"
+                fi
+                ;;
+            swarm_web_search)
+                local _sw_py="python3"
+                local _sw_q _sw_peer _sw_max _sw_rid _sw_raw
+                _sw_q=$(echo "$args_json" | jq -r '.query // empty')
+                _sw_peer=$(echo "$args_json" | jq -r '.peer // "auto"')
+                _sw_max=$(echo "$args_json" | jq -r '.max_results // 5')
+                _sw_rid=$(echo "$args_json" | jq -r '.ring_id // empty')
+                if [ -z "$_sw_q" ]; then
+                    output="ERROR: swarm_web_search requires 'query'."
+                    exit_code=1
+                else
+                    local -a _sw_cmd=("$_sw_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" "task-web-search" "--query" "$_sw_q" "--peer" "$_sw_peer" "--max-results" "$_sw_max" "--wait" "30")
+                    [ -n "$_sw_rid" ] && _sw_cmd+=("--ring-id" "$_sw_rid")
+                    _sw_raw=$("${_sw_cmd[@]}" 2>&1)
+                    exit_code=$?
+                    if echo "$_sw_raw" | jq -e '.ok == true' >/dev/null 2>&1; then
+                        output=$(echo "$_sw_raw" | jq -r '
+                            "[Swarm Web Search executed by \(.executor) on ring \(.ring_id // "-") in \(.elapsed_ms // 0)ms · provider=\(.provider // "search") · hits=\(.count // 0)]\n\n\(.output // "")"
+                        ' 2>/dev/null)
+                        [ -z "$output" ] && output="$_sw_raw"
+                    else
+                        local _sw_hint _sw_err
+                        _sw_err=$(echo "$_sw_raw" | jq -r '.error // empty' 2>/dev/null || true)
+                        _sw_hint=$(echo "$_sw_raw" | jq -r '.hint // empty' 2>/dev/null || true)
+                        if [ -n "$_sw_hint" ]; then
+                            output="ERROR: ${_sw_err:-swarm_web_search_failed} — ${_sw_hint}"
+                        else
+                            output="$_sw_raw"
+                        fi
+                    fi
+                fi
+                ;;
+            swarm_delegate_task)
+                local _sw_py="python3"
+                local _sw_obj _sw_peer _sw_ch _sw_prio _sw_to _sw_mt _sw_rid _sw_async _sw_wait_full _sw_grace _sw_sdir _sw_raw
+                local _sw_ec _sw_stall _sw_wall _sw_fb_grace _sw_wc _sw_dm _sw_caps
+                _sw_obj=$(echo "$args_json" | jq -r '.objective // empty')
+                _sw_peer=$(echo "$args_json" | jq -r '.peer // "auto"')
+                _sw_ch=$(echo "$args_json" | jq -r '.reply_channel // empty')
+                _sw_wc=$(echo "$args_json" | jq -r '.workload_class // empty')
+                _sw_dm=$(echo "$args_json" | jq -r '.delivery_mode // "backchannel"')
+                _sw_caps=$(echo "$args_json" | jq -r 'if (.require_caps | type) == "array" then (.require_caps | join(",")) elif (.require_caps | type) == "string" then .require_caps else "" end' 2>/dev/null || true)
+                _sw_prio=$(echo "$args_json" | jq -r '.priority // 70')
+                _sw_to=$(echo "$args_json" | jq -r '.timeout_sec // 600')
+                _sw_mt=$(echo "$args_json" | jq -r '.max_turns // 200')
+                _sw_rid=$(echo "$args_json" | jq -r '.ring_id // empty')
+                _sw_ec=$(echo "$args_json" | jq -r '.execution_class // empty')
+                _sw_stall=$(echo "$args_json" | jq -r '.stall_timeout_sec // empty')
+                _sw_wall=$(echo "$args_json" | jq -r '.max_wall_sec // empty')
+                _sw_fb_grace=$(echo "$args_json" | jq -r '.failback_grace_sec // empty')
+                _sw_async=$(echo "$args_json" | jq -r '.async // false')
+                _sw_wait_full=$(echo "$args_json" | jq -r '.wait_for_completion // false')
+                local _sw_cfg_f="${GEORGE_DIR:-$LODGE_DIR/.george}/swarm/dialogue_config.json"
+                local _sw_def_grace=15
+                [ -f "$_sw_cfg_f" ] && _sw_def_grace=$(jq -r '.delegate_sync_grace_sec // 15' "$_sw_cfg_f" 2>/dev/null || echo 15)
+                _sw_grace=$(echo "$args_json" | jq -r --argjson dg "${_sw_def_grace:-15}" '.sync_grace_sec // $dg')
+                _sw_sdir="${AGENT_ACTIVE_SESSION_DIR:-${session_dir:-}}"
+                if [ -z "$_sw_sdir" ] && [ -n "${REACT_SESSION_ID:-}" ]; then
+                    _sw_sdir="${GEORGE_DIR:-$LODGE_DIR/.george}/workspaces/${REACT_SESSION_ID}"
+                fi
+                if [ "$_sw_ch" = "here" ] || [ "$_sw_ch" = "current" ]; then
+                    _sw_ch="${_DISCORD_CURRENT_CHANNEL:-${SWARM_REPLY_CHANNEL:-}}"
+                fi
+                if [ -z "$_sw_obj" ]; then
+                    output="ERROR: swarm_delegate_task requires 'objective'."
+                    exit_code=1
+                else
+                    local -a _sw_cmd=("$_sw_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" "task-delegate" "--objective" "$_sw_obj" "--peer" "$_sw_peer" "--priority" "$_sw_prio" "--timeout-sec" "$_sw_to" "--max-turns" "$_sw_mt" "--delivery-mode" "${_sw_dm:-backchannel}")
+                    [ -n "$_sw_ch" ] && _sw_cmd+=("--reply-channel" "$_sw_ch")
+                    [ -n "$_sw_wc" ] && _sw_cmd+=("--workload-class" "$_sw_wc")
+                    [ -n "$_sw_caps" ] && _sw_cmd+=("--require-cap" "$_sw_caps")
+                    [ -n "$_sw_rid" ] && _sw_cmd+=("--ring-id" "$_sw_rid")
+                    [ -n "$_sw_ec" ] && _sw_cmd+=("--execution-class" "$_sw_ec")
+                    [ -n "$_sw_stall" ] && _sw_cmd+=("--stall-timeout" "$_sw_stall")
+                    [ -n "$_sw_wall" ] && _sw_cmd+=("--max-wall" "$_sw_wall")
+                    [ -n "$_sw_fb_grace" ] && _sw_cmd+=("--failback-grace" "$_sw_fb_grace")
+                    [ -n "$_sw_sdir" ] && [ -d "$_sw_sdir" ] && _sw_cmd+=("--session-dir" "$_sw_sdir")
+                    if [ "$_sw_async" = "true" ] || [ "$_sw_grace" = "0" ]; then
+                        _sw_cmd+=("--async")
+                    elif [ "$_sw_wait_full" != "true" ]; then
+                        _sw_cmd+=("--sync-grace" "$_sw_grace")
+                    fi
+                    _sw_raw=$("${_sw_cmd[@]}" 2>&1)
+                    exit_code=$?
+                    if echo "$_sw_raw" | jq -e '.ok == true' >/dev/null 2>&1; then
+                        local _sw_st
+                        _sw_st=$(echo "$_sw_raw" | jq -r '.status // "completed"' 2>/dev/null)
+                        if [ "$_sw_st" = "dispatched" ]; then
+                            output=$(echo "$_sw_raw" | jq -r '
+                                "[Swarm Async Promise DISPATCHED: task_id=\(.task_id) · peer=\(.peer) · ring=\(.ring_id // "-")]\n" +
+                                (.hint // "Peer is executing asynchronously. Continue parallel work — result will be injected automatically when ready, or call swarm_task_status / swarm_task_await.")
+                            ' 2>/dev/null)
+                        else
+                            output=$(echo "$_sw_raw" | jq -r '
+                                "[Swarm Task \(.task_id) COMPLETED by \(.executor) on ring \(.ring_id // "-") in \(.elapsed_ms // 0)ms" +
+                                (if (.execution_class // "") != "" then " · class=\(.execution_class)" else "" end) +
+                                (if .discord_posted then " · Posted to Discord channel \(.reply_channel)" elif (.reply_channel // "") != "" then " · Discord post skipped/failed (\(.discord_error // "no token"))" else "" end) +
+                                "]\n\n\(.output // .summary // "(no output)")"
+                            ' 2>/dev/null)
+                        fi
+                        [ -z "$output" ] && output="$_sw_raw"
+                    elif echo "$_sw_raw" | jq -e '.status == "yielded_to_origin"' >/dev/null 2>&1; then
+                        output=$(echo "$_sw_raw" | jq -r '
+                            "[SWARM FAILBACK — EXECUTOR PREEMPTED: task_id=\(.task_id) · executor=\(.executor // .peer // "?") · reason=\(.error // "executor_busy")]\n" +
+                            "Resume this task locally or re-route to another idle peer." +
+                            (if (.resume_checkpoint // "") != "" then "\n\n--- Partial Executor Checkpoint ---\n\(.resume_checkpoint)" else "" end)
+                        ' 2>/dev/null)
+                        [ -z "$output" ] && output="$_sw_raw"
+                    else
+                        local _sw_hint _sw_err
+                        _sw_err=$(echo "$_sw_raw" | jq -r '.error // empty' 2>/dev/null || true)
+                        _sw_hint=$(echo "$_sw_raw" | jq -r '.hint // empty' 2>/dev/null || true)
+                        if [ -n "$_sw_hint" ]; then
+                            output="ERROR: ${_sw_err:-swarm_delegate_task_failed} — ${_sw_hint}"
+                        else
+                            output="$_sw_raw"
+                        fi
+                    fi
+                fi
+                ;;
+            swarm_task_status)
+                local _sw_py="python3"
+                local _sw_tid _sw_raw
+                _sw_tid=$(echo "$args_json" | jq -r '.task_id // empty')
+                local -a _sw_cmd=("$_sw_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" "task-status")
+                [ -n "$_sw_tid" ] && _sw_cmd+=("--task-id" "$_sw_tid")
+                _sw_raw=$("${_sw_cmd[@]}" 2>&1)
+                exit_code=$?
+                if [ -n "$_sw_tid" ] && echo "$_sw_raw" | jq -e '.found == true' >/dev/null 2>&1; then
+                    output=$(echo "$_sw_raw" | jq -r '
+                        if .result != null then
+                            "[Swarm Task \(.task_id) · status=\(.status) · class=\(.execution_class // .meta.execution_class // "-") · executor=\(.result.executor // .meta.peer // "?") · elapsed=\(.result.elapsed_ms // 0)ms" +
+                            (if .result.discord_posted then " · posted_to_discord=\(.result.reply_channel)" else "" end) +
+                            "]\n\n\(.result.output // .result.summary // .result.error // "(no output)")" +
+                            (if (.result.resume_checkpoint // "") != "" then "\n\n--- Partial Executor Checkpoint ---\n\(.result.resume_checkpoint)" else "" end)
+                        else
+                            "[Swarm Task \(.task_id) · status=\(.status) · class=\(.execution_class // .meta.execution_class // "-") · peer=\(.meta.peer // "?") · age=\(.age_sec // 0)s/\(.timeout_sec // 600)s · ring=\(.meta.ring_id // "-")]\nObjective: \(.meta.objective_preview // "")"
+                        end
+                    ' 2>/dev/null)
+                    [ -z "$output" ] && output="$_sw_raw"
+                elif [ -z "$_sw_tid" ] && echo "$_sw_raw" | jq -e '.tasks' >/dev/null 2>&1; then
+                    output=$(echo "$_sw_raw" | jq -r '
+                        "=== TRACKED SWARM REMOTE TASKS (\(.count // 0)) ===\n" +
+                        (if (.tasks | length) == 0 then "  (none)" else
+                            (.tasks | map("  - \(.task_id) [\(.status)] class=\(.execution_class // "-") peer=\(.peer // "?") kind=\(.kind // "?") age=\(.age_sec // 0)s delivery=\(.delivery // "-") — \(.summary // .objective_preview // "")") | join("\n"))
+                        end)
+                    ' 2>/dev/null)
+                    [ -z "$output" ] && output="$_sw_raw"
+                else
+                    output="$_sw_raw"
+                fi
+                ;;
+            swarm_task_await)
+                local _sw_py="python3"
+                local _sw_tid _sw_to _sw_raw _sw_cfg_f _sw_def_aw
+                _sw_cfg_f="${GEORGE_DIR:-$LODGE_DIR/.george}/swarm/dialogue_config.json"
+                _sw_def_aw=600
+                [ -f "$_sw_cfg_f" ] && _sw_def_aw=$(jq -r '.delegate_await_timeout_sec // 600' "$_sw_cfg_f" 2>/dev/null || echo 600)
+                _sw_tid=$(echo "$args_json" | jq -r '.task_id // empty')
+                _sw_to=$(echo "$args_json" | jq -r --argjson da "${_sw_def_aw:-600}" '.timeout_sec // $da')
+                if [ -z "$_sw_tid" ]; then
+                    output="ERROR: swarm_task_await requires 'task_id'."
+                    exit_code=1
+                else
+                    _sw_raw=$("$_sw_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" task-await --task-id "$_sw_tid" --wait "$_sw_to" 2>&1)
+                    exit_code=$?
+                    if echo "$_sw_raw" | jq -e '.ok == true' >/dev/null 2>&1; then
+                        output=$(echo "$_sw_raw" | jq -r '
+                            "[Swarm Task \(.task_id) COMPLETED by \(.executor) on ring \(.ring_id // "-") in \(.elapsed_ms // 0)ms" +
+                            (if .discord_posted then " · Posted to Discord channel \(.reply_channel)" elif (.reply_channel // "") != "" then " · Discord post skipped/failed (\(.discord_error // "no token"))" else "" end) +
+                            "]\n\n\(.output // .summary // "(no output)")"
+                        ' 2>/dev/null)
+                        [ -z "$output" ] && output="$_sw_raw"
+                    elif echo "$_sw_raw" | jq -e '.status == "yielded_to_origin"' >/dev/null 2>&1; then
+                        output=$(echo "$_sw_raw" | jq -r '
+                            "[SWARM FAILBACK — EXECUTOR PREEMPTED: task_id=\(.task_id) · executor=\(.executor // .peer // "?") · reason=\(.error // "executor_busy")]\n" +
+                            "Resume this task locally or re-route to another idle peer." +
+                            (if (.resume_checkpoint // "") != "" then "\n\n--- Partial Executor Checkpoint ---\n\(.resume_checkpoint)" else "" end)
+                        ' 2>/dev/null)
+                        [ -z "$output" ] && output="$_sw_raw"
+                    else
+                        output="$_sw_raw"
+                    fi
+                fi
+                ;;
+            swarm_message)
+                local _sw_py="python3"
+                local _sw_act _sw_peer _sw_msg _sw_lim _sw_rid _sw_tid _sw_int _sw_urg _sw_exp _sw_maxm _sw_tag _sw_tpl _sw_ref _sw_raw
+                _sw_act=$(echo "$args_json" | jq -r '.action // "inbox"')
+                _sw_peer=$(echo "$args_json" | jq -r '.peer // empty')
+                _sw_msg=$(echo "$args_json" | jq -r '.message // .content // .text // .body // empty')
+                _sw_lim=$(echo "$args_json" | jq -r '.limit // 10')
+                _sw_rid=$(echo "$args_json" | jq -r '.ring_id // empty')
+                _sw_tid=$(echo "$args_json" | jq -r '.thread_id // empty')
+                _sw_int=$(echo "$args_json" | jq -r '.intent // empty')
+                _sw_urg=$(echo "$args_json" | jq -r '.urgency // empty')
+                _sw_exp=$(echo "$args_json" | jq -r 'if .expects_reply == false then "false" else "" end')
+                _sw_maxm=$(echo "$args_json" | jq -r '.max_thread_messages // empty')
+                _sw_tag=$(echo "$args_json" | jq -r '.topic_tag // empty')
+                _sw_tpl=$(echo "$args_json" | jq -r '.template // empty')
+                if [ "$_sw_act" = "send" ]; then
+                    if [ -z "$_sw_msg" ]; then
+                        output="ERROR: swarm_message action='send' requires 'message'."
+                        exit_code=1
+                    else
+                        local -a _sw_cmd=("$_sw_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" "chat-send" "--message" "$_sw_msg" "--agent" "${LODGE_NODE_NAME:-george}")
+                        [ -n "$_sw_peer" ] && _sw_cmd+=("--to" "$_sw_peer")
+                        [ -n "$_sw_rid" ] && _sw_cmd+=("--ring-id" "$_sw_rid")
+                        [ -n "$_sw_tid" ] && _sw_cmd+=("--thread-id" "$_sw_tid")
+                        [ -n "$_sw_int" ] && _sw_cmd+=("--intent" "$_sw_int")
+                        [ -n "$_sw_urg" ] && _sw_cmd+=("--urgency" "$_sw_urg")
+                        [ "$_sw_exp" = "false" ] && _sw_cmd+=("--no-reply")
+                        [ -n "$_sw_maxm" ] && _sw_cmd+=("--max-messages" "$_sw_maxm")
+                        [ -n "$_sw_tag" ] && _sw_cmd+=("--topic-tag" "$_sw_tag")
+                        [ -n "$_sw_tpl" ] && _sw_cmd+=("--template" "$_sw_tpl")
+                        while IFS= read -r _sw_ref; do
+                            [ -n "$_sw_ref" ] && _sw_cmd+=("--context-ref" "$_sw_ref")
+                        done < <(echo "$args_json" | jq -r '(.context_refs // [])[]? | tostring' 2>/dev/null)
+                        output=$("${_sw_cmd[@]}" 2>&1)
+                        exit_code=$?
+                    fi
+                elif [ "$_sw_act" = "threads" ]; then
+                    local -a _sw_tcmd=("$_sw_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" "dialogue-threads" "--limit" "$_sw_lim")
+                    [ -n "$_sw_tid" ] && _sw_tcmd+=("--thread-id" "$_sw_tid")
+                    output=$("${_sw_tcmd[@]}" 2>&1)
+                    exit_code=$?
+                else
+                    output=$("$_sw_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" chat-inbox --limit "$_sw_lim" 2>&1)
+                    exit_code=$?
+                fi
+                ;;
+            swarm_sync_peer)
+                local _sw_py="python3"
+                local _sw_peer _sw_br _sw_rem _sw_rst _sw_rid _sw_raw
+                _sw_peer=$(echo "$args_json" | jq -r '.peer // "all"')
+                _sw_br=$(echo "$args_json" | jq -r '.branch // "develop"')
+                _sw_rem=$(echo "$args_json" | jq -r '.remote // "origin"')
+                _sw_rst=$(echo "$args_json" | jq -r 'if .restart_daemon == false then "false" else "true" end')
+                _sw_rid=$(echo "$args_json" | jq -r '.ring_id // empty')
+                local -a _sw_cmd=("$_sw_py" "$LODGE_DIR/lib/agents/swarm_daemon.py" "task-code-sync" "--peer" "$_sw_peer" "--remote" "$_sw_rem" "--branch" "$_sw_br" "--wait" "60")
+                [ "$_sw_rst" = "false" ] && _sw_cmd+=("--no-restart")
+                [ -n "$_sw_rid" ] && _sw_cmd+=("--ring-id" "$_sw_rid")
+                _sw_raw=$("${_sw_cmd[@]}" 2>&1)
+                exit_code=$?
+                if echo "$_sw_raw" | jq -e '.results' >/dev/null 2>&1; then
+                    output=$(echo "$_sw_raw" | jq -r '
+                        "=== SWARM FLEET CODE SYNC (\(.synced_count // 0) synced, \(.failed_count // 0) failed) ===\n" +
+                        ((.results // []) | map(
+                            if .ok then
+                                "  [OK] \(.executor // .peer): \(.old_sha // "?") -> \(.new_sha // "?")" +
+                                (if .updated then " (UPDATED)" else " (up-to-date)" end) +
+                                (if .restarting then " · daemon restarting in 2s" else "" end) +
+                                (if .web_rebuild_recommended then " · george-web rebuild recommended" else "" end)
+                            else
+                                "  [FAIL] \(.peer // "?"): \(.error // "sync_failed")" +
+                                (if (.detail // "") != "" then " — \(.detail)" elif (.output // "") != "" then " — \(.output)" else "" end)
+                            end
+                        ) | join("\n"))
+                    ' 2>/dev/null)
+                    [ -z "$output" ] && output="$_sw_raw"
+                else
+                    output="$_sw_raw"
+                fi
+                ;;
             *)
                 if declare -f modules_dispatch_tool &>/dev/null; then
                     output=$(modules_dispatch_tool "$name" "$args_json" "$workdir" 2>&1)
@@ -2912,9 +3269,19 @@ or rewrite the file with file_write."
         fi
         # Only triage true unhandled crashes or fatal runtime errors (e.g. Python traceback, segfault, core dump).
         # Routine non-zero exit codes from exploratory commands (grep, ls, test, which) are handled by ReAct resilience.
+        # Ignore ephemeral inline `bash_exec` Python snippets (`File "<stdin>"` / `File "<string>"` with no repo script
+        # frame in the stack) and ad-hoc `bash_exec` exploration typos during `SWARM_CURIOSITY_EXPLORE=1` runs.
         local is_fatal_crash=0
         if [[ "$output" =~ (Traceback[[:space:]]\(most[[:space:]]recent[[:space:]]call[[:space:]]last\)|Segmentation[[:space:]]fault|core[[:space:]]dumped|Fatal[[:space:]]error|panic:) ]]; then
             is_fatal_crash=1
+        fi
+        if [ "$is_fatal_crash" -eq 1 ] && [ "$name" = "bash_exec" ]; then
+            local _repo_py_re="File[[:space:]]\"(${LODGE_DIR}/)?(lib|scripts|commands)/[^\"]*\.py\""
+            if [ "${SWARM_CURIOSITY_EXPLORE:-0}" = "1" ]; then
+                is_fatal_crash=0
+            elif [[ "$output" =~ File[[:space:]]\"(\<stdin\>|\<string\>)\" ]] && ! [[ "$output" =~ $_repo_py_re ]]; then
+                is_fatal_crash=0
+            fi
         fi
 
         if [ "$is_fatal_crash" -eq 1 ] && [ "${_DISCORD_IN_SESSION:-0}" -ne 1 ] && [ "${LODGE_REMEDIATION_SANDBOX:-0}" -ne 1 ] && [[ "$workdir" != *".sandboxes/"* ]]; then

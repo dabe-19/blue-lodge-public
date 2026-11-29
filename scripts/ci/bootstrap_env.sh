@@ -21,14 +21,20 @@ done
 # 1. System & Python package parity with Dockerfile.cuda-sandbox (for container CI environments)
 if [ "$INSTALL_DEPS" -eq 1 ] && command -v apt-get &>/dev/null; then
     _need_apt=0
-    for _bin in jq sqlite3 rg zstd pdftotext ps; do
+    # ssh-keygen (openssh-client) is required by lib/agents/swarm_daemon.py
+    # init_deploy_key() and by tests/test_swarm_dual_ring_mtls.sh case 14b.
+    # ffmpeg is exercised by tests/test_discord_media_and_voice.py (16kHz bandpass
+    # WAV fixtures) and by lib/tools/sdr_transcribe.py's production audio pipeline;
+    # the test degrades to a stdlib synthesizer when absent, but CI mirrors the
+    # production host so the real ffmpeg path is covered.
+    for _bin in jq sqlite3 rg zstd pdftotext ps ssh-keygen ffmpeg; do
         command -v "$_bin" &>/dev/null || _need_apt=1
     done
     python3 -c "import yaml" &>/dev/null || _need_apt=1
     if [ "$_need_apt" -eq 1 ]; then
         DEBIAN_FRONTEND=noninteractive apt-get update -qq && \
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-                jq sqlite3 ripgrep zstd poppler-utils procps python3-yaml 2>/dev/null || true
+                jq sqlite3 ripgrep zstd poppler-utils procps python3-yaml openssh-client ffmpeg 2>/dev/null || true
     fi
 fi
 

@@ -1,11 +1,17 @@
-import re, sys, os
+import argparse, re, sys, os
 
-target_file = os.path.join(os.path.dirname(__file__), "..", "lib", "remote.sh")
-target_file = os.path.abspath(target_file)
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DEFAULT_TARGET = os.path.join(REPO_ROOT, "lib", "sys", "remote.sh")
 
+ap = argparse.ArgumentParser(description="Static shell injection pattern scanner")
+ap.add_argument("target", nargs="?", default=DEFAULT_TARGET, help="Shell script to scan")
+ap.add_argument("--out", default="", help="Optional markdown report output path")
+args = ap.parse_args()
+
+target_file = os.path.abspath(args.target)
 if not os.path.exists(target_file):
-    print(f"Target file not found: {target_file}")
-    sys.exit(0)
+    print(f"Target file not found: {target_file}", file=sys.stderr)
+    sys.exit(1)
 
 with open(target_file, "r", encoding="utf-8", errors="replace") as f:
     lines = f.readlines()
@@ -26,19 +32,24 @@ for name, pat in patterns.items():
         if re.search(pat, line):
             findings.append((name, i + 1, line.strip()))
 
-report_path = os.path.join(os.path.dirname(__file__), "..", "SECURITY_INSPECTION.md")
-report_path = os.path.abspath(report_path)
+rel_target = os.path.relpath(target_file, REPO_ROOT)
+report_lines = [
+    f"# Security Audit: {rel_target} Shell Injection Analysis\n\n",
+    f"Analyzed {len(lines)} lines from `{rel_target}`.\n\n",
+    f"### Scanner Findings ({len(findings)} matches):\n\n",
+]
+if findings:
+    report_lines.append("| Pattern Name | Line | Code Snippet |\n|---|---|---|\n")
+    for name, lno, snippet in findings:
+        clean_snip = snippet.replace("|", "\\|")
+        report_lines.append(f"| `{name}` | {lno} | `{clean_snip}` |\n")
+else:
+    report_lines.append("No severe unquoted variable injections detected in active execution paths.\n")
 
-with open(report_path, "w", encoding="utf-8") as rf:
-    rf.write(f"# Security Audit: lib/sys/remote.sh Shell Injection Analysis\n\n")
-    rf.write(f"Analyzed {len(lines)} lines from `lib/sys/remote.sh`.\n\n")
-    rf.write(f"### Scanner Findings ({len(findings)} matches):\n\n")
-    if findings:
-        rf.write("| Pattern Name | Line | Code Snippet |\n|---|---|---|\n")
-        for name, lno, snippet in findings:
-            clean_snip = snippet.replace("|", "\\|")
-            rf.write(f"| `{name}` | {lno} | `{clean_snip}` |\n")
-    else:
-        rf.write("No severe unquoted variable injections detected in active execution paths.\n")
-
-print(f"Audit completed: {len(findings)} patterns flagged. Report written to SECURITY_INSPECTION.md")
+if args.out:
+    report_path = os.path.abspath(args.out)
+    with open(report_path, "w", encoding="utf-8") as rf:
+        rf.writelines(report_lines)
+    print(f"Audit completed: {len(findings)} patterns flagged. Report written to {report_path}")
+else:
+    print(f"Audit completed ({rel_target}): {len(findings)} patterns flagged.")

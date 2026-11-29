@@ -87,7 +87,6 @@
         "urn:blue-lodge:module:lib/tools/cardano_dex_swapper.py",
         "urn:blue-lodge:module:lib/tools/cardano_engine_daemon.py",
         "urn:blue-lodge:module:lib/tools/cardano_maker_db.py",
-        "urn:blue-lodge:module:lib/tools/cardano_maker_sell_reactor.sh",
         "urn:blue-lodge:module:lib/tools/cardano_market_dimensions.py",
         "urn:blue-lodge:module:lib/tools/cardano_order_canceller.py",
         "urn:blue-lodge:module:lib/tools/cardano_order_manager.py",
@@ -98,7 +97,6 @@
         "urn:blue-lodge:module:lib/tools/cardano_provenance_engine.py",
         "urn:blue-lodge:module:lib/tools/cardano_provider.py",
         "urn:blue-lodge:module:lib/tools/cardano_rails_helpers.py",
-        "urn:blue-lodge:module:lib/tools/cardano_stale_order_reactor.sh",
         "urn:blue-lodge:module:lib/tools/cardano_stale_reclaimer.py",
         "urn:blue-lodge:module:lib/tools/cardano_trader.py",
         "urn:blue-lodge:module:lib/tools/cardano_volatility_engine.py",
@@ -271,7 +269,6 @@
         "urn:blue-lodge:standard:telemetry-closed-loop-remediation"
       ],
       "hasPart": [
-        "urn:blue-lodge:module:.agents/workflows/cardano-arbitrageur.agent.md",
         "urn:blue-lodge:module:.agents/workflows/commands-specialist.agent.md",
         "urn:blue-lodge:module:.agents/workflows/core-specialist.agent.md",
         "urn:blue-lodge:module:.agents/workflows/dispatcher.agent.md",
@@ -279,7 +276,6 @@
         "urn:blue-lodge:module:.agents/workflows/git-manager.agent.md",
         "urn:blue-lodge:module:.agents/workflows/quartermaster.agent.md",
         "urn:blue-lodge:module:.agents/workflows/repl-specialist.agent.md",
-        "urn:blue-lodge:module:.agents/workflows/test-telemetry-scout.agent.md",
         "urn:blue-lodge:module:.agents/workflows/tester.agent.md",
         "urn:blue-lodge:module:.agents/workflows/tests-specialist.agent.md",
         "urn:blue-lodge:module:.agents/workflows/the-architect.agent.md",
@@ -305,7 +301,6 @@
         "urn:blue-lodge:module:lib/agents/swarm.sh",
         "urn:blue-lodge:module:lib/agents/synthesis_worker.sh",
         "urn:blue-lodge:module:lib/agents/telemetry.sh",
-        "urn:blue-lodge:module:lib/agents/trading_reactor.sh",
         "urn:blue-lodge:module:lib/agents/tyler_immune_reactor.sh",
         "urn:blue-lodge:module:lib/agents/workflows.sh"
       ]
@@ -372,9 +367,7 @@
         "urn:blue-lodge:module:scripts/cron_system/market_osint_sweep.sh",
         "urn:blue-lodge:module:scripts/cron_system/pool_backfill.sh",
         "urn:blue-lodge:module:scripts/cron_system/pool_recorder.sh",
-        "urn:blue-lodge:module:scripts/cron_system/position_watcher.sh",
         "urn:blue-lodge:module:scripts/cron_system/probe_local_inference_en.sh",
-        "urn:blue-lodge:module:scripts/cron_system/quant_research.sh",
         "urn:blue-lodge:module:scripts/cron_system/research_publisher.sh",
         "urn:blue-lodge:module:scripts/cron_system/sandbox_stub_sweeper.sh",
         "urn:blue-lodge:module:scripts/cron_system/scene_sync_catchup.sh",
@@ -414,7 +407,6 @@
         "urn:blue-lodge:module:scripts/monitor/remediation_live_monitor.sh",
         "urn:blue-lodge:module:scripts/monitor/research_live_monitor.sh",
         "urn:blue-lodge:module:scripts/release/export_public.py",
-        "urn:blue-lodge:module:scripts/security/emudhra_g3_remediate.sh",
         "urn:blue-lodge:module:scripts/training/backup_artifacts.py",
         "urn:blue-lodge:module:scripts/training/check_credits.py",
         "urn:blue-lodge:module:scripts/training/export_lora_dataset.py",
@@ -591,29 +583,22 @@
         "urn:blue-lodge:doc:inference-fabric",
         "urn:blue-lodge:doc:instrument-rack",
         "urn:blue-lodge:doc:ios-macos-setup",
-        "urn:blue-lodge:doc:k8s-coexistence-plan",
         "urn:blue-lodge:doc:llm-call-maps",
-        "urn:blue-lodge:doc:local-cardano-node-deployment-plan",
-        "urn:blue-lodge:doc:lora-tuning-playbook",
         "urn:blue-lodge:doc:lru-cache",
         "urn:blue-lodge:doc:mcp",
         "urn:blue-lodge:doc:memory-and-recall",
-        "urn:blue-lodge:doc:model-expansion-playbook",
         "urn:blue-lodge:doc:models",
         "urn:blue-lodge:doc:modular-architecture-git-model",
         "urn:blue-lodge:doc:moral-sentiments",
         "urn:blue-lodge:doc:mqtt",
         "urn:blue-lodge:doc:multi-platform-and-k8s-guide",
-        "urn:blue-lodge:doc:neurips-2026-champion-v5",
         "urn:blue-lodge:doc:okf-knowledge-graph",
         "urn:blue-lodge:doc:operator-gitea-intake",
-        "urn:blue-lodge:doc:perimeter-rf-security-bom-and-architecture",
         "urn:blue-lodge:doc:pgp-signing",
         "urn:blue-lodge:doc:phone-integration",
         "urn:blue-lodge:doc:phone-setup",
         "urn:blue-lodge:doc:providers",
         "urn:blue-lodge:doc:proxmox-gpu-setup",
-        "urn:blue-lodge:doc:qwen38-research-agenda",
         "urn:blue-lodge:doc:recall",
         "urn:blue-lodge:doc:recall-index",
         "urn:blue-lodge:doc:reflexive",
@@ -631,10 +616,10 @@
         "urn:blue-lodge:doc:social-bots",
         "urn:blue-lodge:doc:sovereign-crypto-tax-accounting-specification",
         "urn:blue-lodge:doc:sovereign-dex-and-lending-guide",
-        "urn:blue-lodge:doc:sovereign-dolos-and-autonomous-trading-blueprint",
-        "urn:blue-lodge:doc:sovereign-foundation-model-playbook",
         "urn:blue-lodge:doc:streaming-pipeline",
-        "urn:blue-lodge:doc:sub-158b-quantization",
+        "urn:blue-lodge:doc:swarm-autonomous-dialogue-plan",
+        "urn:blue-lodge:doc:swarm-dual-ring-mtls-plan",
+        "urn:blue-lodge:doc:swarm-networking-and-firewall",
         "urn:blue-lodge:doc:sync-and-appstore-guide",
         "urn:blue-lodge:doc:the-tyler-user-guide",
         "urn:blue-lodge:doc:training-run-manager",
@@ -645,32 +630,6 @@
         "urn:blue-lodge:doc:vitals",
         "urn:blue-lodge:standard:fifo-async-ipc-flowcontrol",
         "urn:blue-lodge:standard:rbac-uuid-linking"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:.agents/workflows/cardano-arbitrageur.agent.md",
-      "@type": "SoftwareSourceCode",
-      "name": "cardano-arbitrageur.agent.md",
-      "path": ".agents/workflows/cardano-arbitrageur.agent.md",
-      "programmingLanguage": "Markdown",
-      "encodingFormat": "text/markdown",
-      "description": "Autonomous operator for Cardano Arbitrage \u2014 3 Execution Engines (Cross-DEX Taker, Cointegration Limit Reactor, and Breakout Stop-Buy Bracket Accumulator) dedicated to growing the Sovereign ADA Microfinancing Reserve.",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:agents",
-      "dependencies": [
-        "urn:blue-lodge:module:lib/agents/workflows.sh",
-        "urn:blue-lodge:module:lib/agents/subagents.sh"
-      ],
-      "dependsOn": [
-        {
-          "@id": "urn:blue-lodge:module:lib/agents/workflows.sh"
-        },
-        {
-          "@id": "urn:blue-lodge:module:lib/agents/subagents.sh"
-        }
-      ],
-      "exports": [
-        "workflow:cardano-arbitrageur"
       ]
     },
     {
@@ -853,32 +812,6 @@
       ],
       "exports": [
         "workflow:repl-specialist"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:.agents/workflows/test-telemetry-scout.agent.md",
-      "@type": "SoftwareSourceCode",
-      "name": "test-telemetry-scout.agent.md",
-      "path": ".agents/workflows/test-telemetry-scout.agent.md",
-      "programmingLanguage": "Markdown",
-      "encodingFormat": "text/markdown",
-      "description": "Autonomous signal telemetry scout for radio sweeps",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:agents",
-      "dependencies": [
-        "urn:blue-lodge:module:lib/agents/workflows.sh",
-        "urn:blue-lodge:module:lib/agents/subagents.sh"
-      ],
-      "dependsOn": [
-        {
-          "@id": "urn:blue-lodge:module:lib/agents/workflows.sh"
-        },
-        {
-          "@id": "urn:blue-lodge:module:lib/agents/subagents.sh"
-        }
-      ],
-      "exports": [
-        "workflow:test-telemetry-scout"
       ]
     },
     {
@@ -1953,7 +1886,9 @@
       "isPartOf": "urn:blue-lodge:subsystem:commands",
       "dependencies": [
         "urn:blue-lodge:module:lib/ui/ui.sh",
-        "urn:blue-lodge:module:lib/comms/discord_bridge.sh"
+        "urn:blue-lodge:module:lib/comms/discord_bridge.sh",
+        "urn:blue-lodge:module:endpoints_store.py",
+        "urn:blue-lodge:module:swarm_protocol.py"
       ],
       "dependsOn": [
         {
@@ -1961,6 +1896,12 @@
         },
         {
           "@id": "urn:blue-lodge:module:lib/comms/discord_bridge.sh"
+        },
+        {
+          "@id": "urn:blue-lodge:module:endpoints_store.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:swarm_protocol.py"
         }
       ],
       "exports": [
@@ -2758,8 +2699,8 @@
       "isPartOf": "urn:blue-lodge:subsystem:commands",
       "dependencies": [
         "urn:blue-lodge:module:lib/ui/ui.sh",
-        "urn:blue-lodge:module:lib/tools/trading/agent_tools.py",
-        "urn:blue-lodge:module:lib/tools/trading/gates.py",
+        "urn:blue-lodge:module:agent_tools.py",
+        "urn:blue-lodge:module:gates.py",
         "urn:blue-lodge:module:lib/tools/cardano_desk_summary.py",
         "urn:blue-lodge:module:lib/tools/cardano_order_tool.py",
         "urn:blue-lodge:module:lib/tools/sovereign_multichain_wallet.py",
@@ -2794,10 +2735,10 @@
           "@id": "urn:blue-lodge:module:lib/ui/ui.sh"
         },
         {
-          "@id": "urn:blue-lodge:module:lib/tools/trading/agent_tools.py"
+          "@id": "urn:blue-lodge:module:agent_tools.py"
         },
         {
-          "@id": "urn:blue-lodge:module:lib/tools/trading/gates.py"
+          "@id": "urn:blue-lodge:module:gates.py"
         },
         {
           "@id": "urn:blue-lodge:module:lib/tools/cardano_desk_summary.py"
@@ -3362,6 +3303,7 @@
         "urn:blue-lodge:module:lib/sys/sandbox.sh",
         "urn:blue-lodge:module:lib/sys/heartbeats.sh",
         "urn:blue-lodge:module:lib/tools/tyler_guardian.py",
+        "urn:blue-lodge:module:agy_stream_formatter.py",
         "urn:blue-lodge:module:lib/tools/module_audit.py"
       ],
       "dependsOn": [
@@ -3403,6 +3345,9 @@
         },
         {
           "@id": "urn:blue-lodge:module:lib/tools/tyler_guardian.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:agy_stream_formatter.py"
         },
         {
           "@id": "urn:blue-lodge:module:lib/tools/module_audit.py"
@@ -3733,7 +3678,12 @@
         "urn:blue-lodge:module:lib/ipc/mqtt_fifo_bridge.sh",
         "urn:blue-lodge:module:lib/sys/remote.sh",
         "urn:blue-lodge:module:lib/sys/remote_node_probe.py",
-        "urn:blue-lodge:module:lib/agents/remote_sentinel.sh"
+        "urn:blue-lodge:module:lib/agents/remote_sentinel.sh",
+        "urn:blue-lodge:module:swarm_protocol.py",
+        "urn:blue-lodge:module:lease_manager.py",
+        "urn:blue-lodge:module:endpoints_store.py",
+        "urn:blue-lodge:module:swarm_daemon.py",
+        "urn:blue-lodge:module:swarm_ca.py"
       ],
       "dependsOn": [
         {
@@ -3759,6 +3709,21 @@
         },
         {
           "@id": "urn:blue-lodge:module:lib/agents/remote_sentinel.sh"
+        },
+        {
+          "@id": "urn:blue-lodge:module:swarm_protocol.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:lease_manager.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:endpoints_store.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:swarm_daemon.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:swarm_ca.py"
         }
       ],
       "exports": [
@@ -3781,7 +3746,58 @@
         "swarm_policy",
         "swarm_approve",
         "swarm_reject",
-        "swarm_leave"
+        "swarm_leave",
+        "swarm_peer_host",
+        "swarm_peer_invite",
+        "swarm_peer_join",
+        "swarm_peer_recruit",
+        "swarm_peer_recruits",
+        "swarm_peer_accept_recruit",
+        "swarm_peer_deny_recruit",
+        "swarm_peer_clear_cooldown",
+        "swarm_peer_standby",
+        "swarm_peer_resume",
+        "swarm_peer_leave",
+        "swarm_peer_status",
+        "swarm_daemon_start",
+        "swarm_daemon_stop",
+        "swarm_daemon_status",
+        "swarm_ping",
+        "swarm_announce",
+        "swarm_chat_send",
+        "swarm_chat_inbox",
+        "swarm_ca_init",
+        "swarm_ca_status",
+        "swarm_ca_revoke",
+        "swarm_csr_enroll",
+        "swarm_rings",
+        "swarm_ranks",
+        "swarm_dialogue_config",
+        "swarm_dialogue_threads",
+        "swarm_dialogue_sweep",
+        "swarm_dialogue_checkin",
+        "swarm_dialogue_close",
+        "swarm_dialogue_mute",
+        "swarm_dialogue_approve",
+        "swarm_curiosity_status",
+        "swarm_curiosity_queue",
+        "swarm_curiosity_mine",
+        "swarm_curiosity_seed",
+        "swarm_curiosity_run",
+        "swarm_curiosity_profile",
+        "swarm_curiosity_pause",
+        "swarm_curiosity_resume",
+        "swarm_curiosity_traces",
+        "swarm_curiosity_pace",
+        "swarm_proposals_list",
+        "swarm_proposals_show",
+        "swarm_proposals_accept",
+        "swarm_proposals_reject",
+        "swarm_proposals_config",
+        "swarm_offload_status",
+        "swarm_offload_config",
+        "swarm_offload_enqueue",
+        "swarm_auto_sync_fleet_async"
       ]
     },
     {
@@ -3865,22 +3881,6 @@
         "telemetry_triage_operational_failure",
         "telemetry_active_list",
         "telemetry_incidents_list"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:lib/agents/trading_reactor.sh",
-      "@type": "SoftwareSourceCode",
-      "name": "trading_reactor.sh",
-      "path": "lib/agents/trading_reactor.sh",
-      "programmingLanguage": "Bash",
-      "encodingFormat": "text/x-shellscript",
-      "description": "George: Sovereign Trading Reactive Event Handler",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:agents",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "trading_event_ingress"
       ]
     },
     {
@@ -3974,7 +3974,8 @@
         "urn:blue-lodge:module:lib/comms/discord_outbox.sh",
         "urn:blue-lodge:module:lib/tools/discord_format.py",
         "urn:blue-lodge:module:lib/tools/sdr_transcribe.py",
-        "urn:blue-lodge:module:lib/tools/trading/agent_tools.py",
+        "urn:blue-lodge:module:agent_tools.py",
+        "urn:blue-lodge:module:swarm_daemon.py",
         "urn:blue-lodge:module:lib/comms/escalation.py",
         "urn:blue-lodge:module:lib/tools/mcp.sh",
         "urn:blue-lodge:module:lib/tools/native_tools.sh",
@@ -4013,7 +4014,10 @@
           "@id": "urn:blue-lodge:module:lib/tools/sdr_transcribe.py"
         },
         {
-          "@id": "urn:blue-lodge:module:lib/tools/trading/agent_tools.py"
+          "@id": "urn:blue-lodge:module:agent_tools.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:swarm_daemon.py"
         },
         {
           "@id": "urn:blue-lodge:module:lib/comms/escalation.py"
@@ -4112,6 +4116,8 @@
         "discord_pid_clear",
         "discord_channel_is_dm",
         "discord_is_owner",
+        "discord_peer_tool_trust_mode",
+        "discord_is_trusted_peer_bot",
         "discord_user_trusted",
         "discord_select_run_profile",
         "discord_reward_turn",
@@ -4368,7 +4374,7 @@
         "urn:blue-lodge:module:lib/sys/pgp.sh",
         "urn:blue-lodge:module:lib/comms/social_cookie.py",
         "urn:blue-lodge:module:lib/tools/discord_format.py",
-        "urn:blue-lodge:module:lib/tools/trading/agent_tools.py"
+        "urn:blue-lodge:module:agent_tools.py"
       ],
       "dependsOn": [
         {
@@ -4384,7 +4390,7 @@
           "@id": "urn:blue-lodge:module:lib/tools/discord_format.py"
         },
         {
-          "@id": "urn:blue-lodge:module:lib/tools/trading/agent_tools.py"
+          "@id": "urn:blue-lodge:module:agent_tools.py"
         }
       ],
       "exports": [
@@ -4630,6 +4636,7 @@
         "web_links",
         "web_scrape_images",
         "web_scrape",
+        "web_search_batch",
         "web_search_cross_section",
         "web_images",
         "web_summary",
@@ -4956,8 +4963,18 @@
       "description": "Inference endpoint registry, multi-tier failover routing, and health checks.",
       "stability": "stable",
       "isPartOf": "urn:blue-lodge:subsystem:core",
-      "dependencies": [],
-      "dependsOn": [],
+      "dependencies": [
+        "urn:blue-lodge:module:endpoint_bench.py",
+        "urn:blue-lodge:module:endpoints_store.py"
+      ],
+      "dependsOn": [
+        {
+          "@id": "urn:blue-lodge:module:endpoint_bench.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:endpoints_store.py"
+        }
+      ],
       "exports": [
         "endpoints_init",
         "endpoints_select",
@@ -4973,7 +4990,14 @@
         "endpoints_get_downward_inventory",
         "endpoints_get_tier_info",
         "endpoints_status_table",
-        "endpoints_status_json"
+        "endpoints_status_json",
+        "endpoints_probe_named",
+        "endpoints_select_named",
+        "endpoints_resolve_v2",
+        "endpoints_registry_json",
+        "endpoints_bench",
+        "endpoints_pin",
+        "endpoints_experiment"
       ]
     },
     {
@@ -5245,6 +5269,7 @@
         "urn:blue-lodge:module:lib/core/react_envelope.sh",
         "urn:blue-lodge:module:lib/core/react_evaluator.sh",
         "urn:blue-lodge:module:lib/core/react_advisor.sh",
+        "urn:blue-lodge:module:swarm_daemon.py",
         "urn:blue-lodge:module:lib/tools/honeydew_strategist.py"
       ],
       "dependsOn": [
@@ -5310,6 +5335,9 @@
         },
         {
           "@id": "urn:blue-lodge:module:lib/core/react_advisor.sh"
+        },
+        {
+          "@id": "urn:blue-lodge:module:swarm_daemon.py"
         },
         {
           "@id": "urn:blue-lodge:module:lib/tools/honeydew_strategist.py"
@@ -5511,7 +5539,9 @@
       "dependencies": [
         "urn:blue-lodge:module:lib/ui/ui.sh",
         "urn:blue-lodge:module:lib/ipc/event_bus.sh",
-        "urn:blue-lodge:module:lib/comms/mqtt.sh"
+        "urn:blue-lodge:module:lib/comms/mqtt.sh",
+        "urn:blue-lodge:module:lease_manager.py",
+        "urn:blue-lodge:module:swarm_lease_arbiter.py"
       ],
       "dependsOn": [
         {
@@ -5522,6 +5552,12 @@
         },
         {
           "@id": "urn:blue-lodge:module:lib/comms/mqtt.sh"
+        },
+        {
+          "@id": "urn:blue-lodge:module:lease_manager.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:swarm_lease_arbiter.py"
         }
       ],
       "exports": [
@@ -5598,7 +5634,10 @@
         "ipc_tier_release",
         "ipc_is_human_present",
         "ipc_acquire_inference_lease",
-        "ipc_release_inference_lease"
+        "ipc_release_inference_lease",
+        "ipc_endpoint_acquire",
+        "ipc_endpoint_release",
+        "ipc_endpoint_status"
       ]
     },
     {
@@ -5777,9 +5816,13 @@
       "stability": "stable",
       "isPartOf": "urn:blue-lodge:subsystem:memory",
       "dependencies": [
+        "urn:blue-lodge:module:flow_ranker.py",
         "urn:blue-lodge:module:lib/memory/scenes.sh"
       ],
       "dependsOn": [
+        {
+          "@id": "urn:blue-lodge:module:flow_ranker.py"
+        },
         {
           "@id": "urn:blue-lodge:module:lib/memory/scenes.sh"
         }
@@ -6488,7 +6531,8 @@
       "isPartOf": "urn:blue-lodge:subsystem:sys",
       "dependencies": [
         "urn:blue-lodge:module:lib/ui/ui.sh",
-        "urn:blue-lodge:module:lib/sys/remote_node_probe.py"
+        "urn:blue-lodge:module:lib/sys/remote_node_probe.py",
+        "urn:blue-lodge:module:endpoints_store.py"
       ],
       "dependsOn": [
         {
@@ -6496,11 +6540,15 @@
         },
         {
           "@id": "urn:blue-lodge:module:lib/sys/remote_node_probe.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:endpoints_store.py"
         }
       ],
       "exports": [
         "remote_exec",
         "remote_sync",
+        "remote_tunnel_exec_foreground",
         "remote_discover_node",
         "remote_switch_model",
         "remote_connect",
@@ -6509,7 +6557,8 @@
         "remote_setup_ssh",
         "remote_secure_key",
         "remote_probe_endpoints",
-        "remote_diagnose"
+        "remote_diagnose",
+        "remote_tunnel_for_endpoint"
       ]
     },
     {
@@ -6867,28 +6916,6 @@
       ]
     },
     {
-      "@id": "urn:blue-lodge:module:lib/tools/cardano_maker_sell_reactor.sh",
-      "@type": "SoftwareSourceCode",
-      "name": "cardano_maker_sell_reactor.sh",
-      "path": "lib/tools/cardano_maker_sell_reactor.sh",
-      "programmingLanguage": "Bash",
-      "encodingFormat": "text/x-shellscript",
-      "description": "George: Sovereign Cardano Maker Sell Reactor (Path D)",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:tools",
-      "dependencies": [
-        "urn:blue-lodge:module:lib/tools/maker_sell_reactor.py"
-      ],
-      "dependsOn": [
-        {
-          "@id": "urn:blue-lodge:module:lib/tools/maker_sell_reactor.py"
-        }
-      ],
-      "exports": [
-        "maker_sell_event_ingress"
-      ]
-    },
-    {
       "@id": "urn:blue-lodge:module:lib/tools/cardano_market_dimensions.py",
       "@type": "SoftwareSourceCode",
       "name": "cardano_market_dimensions.py",
@@ -7101,36 +7128,6 @@
         "get_ada_macro_stats",
         "verify_pool_batcher_liveness",
         "compute_cpmm_arb_metrics"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:lib/tools/cardano_stale_order_reactor.sh",
-      "@type": "SoftwareSourceCode",
-      "name": "cardano_stale_order_reactor.sh",
-      "path": "lib/tools/cardano_stale_order_reactor.sh",
-      "programmingLanguage": "Bash",
-      "encodingFormat": "text/x-shellscript",
-      "description": "George: Sovereign Cardano Stale Order & Pool Trap Reactor",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:tools",
-      "dependencies": [
-        "urn:blue-lodge:module:lib/ui/ui.sh",
-        "urn:blue-lodge:module:lib/ipc/event_bus.sh",
-        "urn:blue-lodge:module:lib/tools/cardano_order_canceller.py"
-      ],
-      "dependsOn": [
-        {
-          "@id": "urn:blue-lodge:module:lib/ui/ui.sh"
-        },
-        {
-          "@id": "urn:blue-lodge:module:lib/ipc/event_bus.sh"
-        },
-        {
-          "@id": "urn:blue-lodge:module:lib/tools/cardano_order_canceller.py"
-        }
-      ],
-      "exports": [
-        "stale_order_event_ingress"
       ]
     },
     {
@@ -7446,7 +7443,7 @@
       "dependencies": [
         "urn:blue-lodge:module:lib/tools/wallet_status.py",
         "urn:blue-lodge:module:lib/tools/wallet/keystore.py",
-        "urn:blue-lodge:module:lib/tools/trading/agent_tools.py",
+        "urn:blue-lodge:module:agent_tools.py",
         "urn:blue-lodge:module:lib/tools/cardano_dex_swapper.py",
         "urn:blue-lodge:module:lib/tools/sovereign_lending.py",
         "urn:blue-lodge:module:cardano_flash_sniper.py",
@@ -7473,7 +7470,7 @@
           "@id": "urn:blue-lodge:module:lib/tools/wallet/keystore.py"
         },
         {
-          "@id": "urn:blue-lodge:module:lib/tools/trading/agent_tools.py"
+          "@id": "urn:blue-lodge:module:agent_tools.py"
         },
         {
           "@id": "urn:blue-lodge:module:lib/tools/cardano_dex_swapper.py"
@@ -7798,6 +7795,10 @@
         "pr_review_plan",
         "is_memory_recall_task",
         "memory_recall_plan",
+        "is_remediation_task",
+        "remediation_heuristic_plan",
+        "is_curiosity_task",
+        "curiosity_heuristic_plan",
         "classify_task",
         "fallback_heuristic_plan",
         "expand_honeydew_plan",
@@ -8740,7 +8741,8 @@
         "urn:blue-lodge:module:lib/tools/venv_pkg_guard.py",
         "urn:blue-lodge:module:lib/tools/tool_forge.py",
         "urn:blue-lodge:module:lib/tools/google_home_cast.py",
-        "urn:blue-lodge:module:lib/tools/tyler_guardian.py"
+        "urn:blue-lodge:module:lib/tools/tyler_guardian.py",
+        "urn:blue-lodge:module:swarm_daemon.py"
       ],
       "dependsOn": [
         {
@@ -8892,6 +8894,9 @@
         },
         {
           "@id": "urn:blue-lodge:module:lib/tools/tyler_guardian.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:swarm_daemon.py"
         }
       ],
       "exports": [
@@ -9055,30 +9060,6 @@
       ]
     },
     {
-      "@id": "urn:blue-lodge:module:lib/tools/quant/backtest.py",
-      "@type": "SoftwareSourceCode",
-      "name": "backtest.py",
-      "path": "lib/tools/quant/backtest.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "Walk-forward backtester for S2 (shock fade) and S3 (stablecoin deviation) \u2014 plan P4, Gate 1 input.",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:quant",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "load_path",
-        "shock_times",
-        "kalman_path",
-        "s2_signals",
-        "s3_signals",
-        "backtest_s2",
-        "backtest_s3",
-        "run",
-        "what_if"
-      ]
-    },
-    {
       "@id": "urn:blue-lodge:module:lib/tools/quant/bayes_fair_value.py",
       "@type": "SoftwareSourceCode",
       "name": "bayes_fair_value.py",
@@ -9092,23 +9073,6 @@
       "dependsOn": [],
       "exports": [
         "calculate_fair_value"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:lib/tools/quant/calibration.py",
-      "@type": "SoftwareSourceCode",
-      "name": "calibration.py",
-      "path": "lib/tools/quant/calibration.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "Walk-forward calibration of limit-order fill probabilities.",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:quant",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "calibrate",
-        "summarize"
       ]
     },
     {
@@ -9126,51 +9090,6 @@
       "exports": [
         "tick",
         "backfill"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:lib/tools/quant/fair_value.py",
-      "@type": "SoftwareSourceCode",
-      "name": "fair_value.py",
-      "path": "lib/tools/quant/fair_value.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "Fair value for Cardano pool prices.",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:quant",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "local_level",
-        "rolling_variance_ratio",
-        "ar1_half_life",
-        "asset_series",
-        "horizon_sigmas",
-        "stable_fair_value",
-        "fair_value"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:lib/tools/quant/impact.py",
-      "@type": "SoftwareSourceCode",
-      "name": "impact.py",
-      "path": "lib/tools/quant/impact.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "Impulse-response study of pool price to signed swap flow (plan P4, \"impact.py\").",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:quant",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "cache_path",
-        "signed_flow",
-        "fit_arx",
-        "impulse_response",
-        "summarize_irf",
-        "analyze",
-        "run",
-        "cached"
       ]
     },
     {
@@ -9250,38 +9169,6 @@
       ]
     },
     {
-      "@id": "urn:blue-lodge:module:lib/tools/quant/models.py",
-      "@type": "SoftwareSourceCode",
-      "name": "models.py",
-      "path": "lib/tools/quant/models.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "Statistically honest time-series models for DEX limit-order decisions.",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:quant",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "norm_cdf",
-        "total_least_squares",
-        "volatility_estimators",
-        "adf_pvalue",
-        "adf_test",
-        "variance_ratio_test",
-        "hurst_dfa",
-        "drift_estimate",
-        "fit_ou",
-        "fit_ou_detrended",
-        "gbm_hit_probability",
-        "gbm_median_hit_hours",
-        "empirical_hit_rate",
-        "block_bootstrap_hit",
-        "ou_hit_probability",
-        "cpmm_trigger_price",
-        "json_safe"
-      ]
-    },
-    {
       "@id": "urn:blue-lodge:module:lib/tools/quant/pool_recorder.py",
       "@type": "SoftwareSourceCode",
       "name": "pool_recorder.py",
@@ -9312,32 +9199,6 @@
         "tick",
         "backfill",
         "status"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:lib/tools/quant/signals.py",
-      "@type": "SoftwareSourceCode",
-      "name": "signals.py",
-      "path": "lib/tools/quant/signals.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "S2 / S3 signal detection and the shadow simulator (grill-me Q3/Q8, plan P4).",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:quant",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "recorder_pools",
-        "fixed_fees",
-        "simulate_path",
-        "min_viable_s2_ada",
-        "s2_sizing_preview",
-        "impact_half_life_h",
-        "detect_s2",
-        "detect_s3",
-        "scan",
-        "update_sims",
-        "latest"
       ]
     },
     {
@@ -9682,7 +9543,9 @@
         "search_searxng_compat",
         "distill",
         "format_text",
-        "probe_searxng_engines"
+        "probe_searxng_engines",
+        "batch_search",
+        "format_batch_text"
       ]
     },
     {
@@ -9965,33 +9828,6 @@
       "exports": []
     },
     {
-      "@id": "urn:blue-lodge:module:lib/tools/trading/agent_tools.py",
-      "@type": "SoftwareSourceCode",
-      "name": "agent_tools.py",
-      "path": "lib/tools/trading/agent_tools.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "George's six trading tools (JSON in, JSON out) plus the operator-only confirm path.",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:trading",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "cmd_review",
-        "cmd_scan",
-        "cmd_plan",
-        "cmd_execute",
-        "cmd_standing",
-        "cmd_journal",
-        "cmd_plans",
-        "verify_discord_confirm",
-        "cmd_confirm",
-        "ensure_web_secret",
-        "cmd_touch_plans",
-        "cmd_backtest"
-      ]
-    },
-    {
       "@id": "urn:blue-lodge:module:lib/tools/trading/desk_feed.py",
       "@type": "SoftwareSourceCode",
       "name": "desk_feed.py",
@@ -10021,29 +9857,6 @@
       "dependsOn": [],
       "exports": [
         "compare_venues"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:lib/tools/trading/gates.py",
-      "@type": "SoftwareSourceCode",
-      "name": "gates.py",
-      "path": "lib/tools/trading/gates.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "Strategy gates, drawdown freeze and automatic re-lock (grill-me Q8).",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:trading",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "latest_backtest",
-        "record_backtest",
-        "gate1",
-        "gate2",
-        "relock_check",
-        "status",
-        "evaluate",
-        "unfreeze"
       ]
     },
     {
@@ -10090,43 +9903,6 @@
         "clear_cache",
         "public",
         "optional_float"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:lib/tools/trading/plans.py",
-      "@type": "SoftwareSourceCode",
-      "name": "plans.py",
-      "path": "lib/tools/trading/plans.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "Two-step trading: build_plan() proposes, execute_plan() acts.",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:trading",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "touch_probability",
-        "blended_touch_probability",
-        "plan_hash",
-        "parse_intent",
-        "build_plan",
-        "summarize",
-        "mint_token",
-        "consume_token",
-        "autonomous_signal_cover",
-        "standing_cover",
-        "standing_orders",
-        "revoke_standing_order",
-        "set_standing_order_lock",
-        "expire_standing_orders",
-        "reclaim_stale_standing_buys",
-        "reclaim_stale_signal_buys",
-        "evaluate_standing_orders",
-        "get_plan",
-        "refresh_plan_ttl",
-        "refresh_plans_in_text",
-        "list_plans",
-        "execute_plan"
       ]
     },
     {
@@ -10192,23 +9968,6 @@
         "set_override",
         "clear_override",
         "log_event"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:lib/tools/trading/watcher.py",
-      "@type": "SoftwareSourceCode",
-      "name": "watcher.py",
-      "path": "lib/tools/trading/watcher.py",
-      "programmingLanguage": "Python",
-      "encodingFormat": "text/x-python",
-      "description": "Position watcher: the fixed-rule detector behind the escalation framework (grill-me Q6/Q7).",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:trading",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "tick",
-        "auto_pass"
       ]
     },
     {
@@ -10858,7 +10617,9 @@
         "urn:blue-lodge:module:lib/tools/telemetry_query.py",
         "urn:blue-lodge:module:lib/tools/honeydew_strategist.py",
         "urn:blue-lodge:module:scripts/training/runs.py",
-        "urn:blue-lodge:module:trading_policy_checks.py"
+        "urn:blue-lodge:module:trading_policy_checks.py",
+        "urn:blue-lodge:module:trading_safety_checks.py",
+        "urn:blue-lodge:module:lib/tools/model_hub/training.py"
       ],
       "dependsOn": [
         {
@@ -10878,6 +10639,12 @@
         },
         {
           "@id": "urn:blue-lodge:module:trading_policy_checks.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:trading_safety_checks.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:lib/tools/model_hub/training.py"
         }
       ],
       "exports": []
@@ -11140,34 +10907,14 @@
       "isPartOf": "urn:blue-lodge:subsystem:scripts",
       "dependencies": [
         "urn:blue-lodge:module:lib/tools/quant/pool_recorder.py",
-        "urn:blue-lodge:module:lib/tools/quant/signals.py"
+        "urn:blue-lodge:module:signals.py"
       ],
       "dependsOn": [
         {
           "@id": "urn:blue-lodge:module:lib/tools/quant/pool_recorder.py"
         },
         {
-          "@id": "urn:blue-lodge:module:lib/tools/quant/signals.py"
-        }
-      ],
-      "exports": []
-    },
-    {
-      "@id": "urn:blue-lodge:module:scripts/cron_system/position_watcher.sh",
-      "@type": "SoftwareSourceCode",
-      "name": "position_watcher.sh",
-      "path": "scripts/cron_system/position_watcher.sh",
-      "programmingLanguage": "Bash",
-      "encodingFormat": "text/x-shellscript",
-      "description": "Markouts, equity/drawdown freeze, stuck positions, stale orders, gates -> operator escalations; hourly Tier A-only sell/reclaim pass.",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:scripts",
-      "dependencies": [
-        "urn:blue-lodge:module:lib/tools/trading/watcher.py"
-      ],
-      "dependsOn": [
-        {
-          "@id": "urn:blue-lodge:module:lib/tools/trading/watcher.py"
+          "@id": "urn:blue-lodge:module:signals.py"
         }
       ],
       "exports": []
@@ -11184,30 +10931,6 @@
       "isPartOf": "urn:blue-lodge:subsystem:scripts",
       "dependencies": [],
       "dependsOn": [],
-      "exports": []
-    },
-    {
-      "@id": "urn:blue-lodge:module:scripts/cron_system/quant_research.sh",
-      "@type": "SoftwareSourceCode",
-      "name": "quant_research.sh",
-      "path": "scripts/cron_system/quant_research.sh",
-      "programmingLanguage": "Bash",
-      "encodingFormat": "text/x-shellscript",
-      "description": "Impulse response of each pool to signed swap flow (S2 timeouts) and the S2/S3 walk-forward backtest that feeds Gate 1.",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:scripts",
-      "dependencies": [
-        "urn:blue-lodge:module:lib/tools/quant/impact.py",
-        "urn:blue-lodge:module:lib/tools/quant/backtest.py"
-      ],
-      "dependsOn": [
-        {
-          "@id": "urn:blue-lodge:module:lib/tools/quant/impact.py"
-        },
-        {
-          "@id": "urn:blue-lodge:module:lib/tools/quant/backtest.py"
-        }
-      ],
       "exports": []
     },
     {
@@ -11413,7 +11136,9 @@
       "dependencies": [
         "urn:blue-lodge:module:scripts/training/runs.py",
         "urn:blue-lodge:module:scripts/eval/multiturn_bench.py",
-        "urn:blue-lodge:module:scripts/training/backup_artifacts.py"
+        "urn:blue-lodge:module:scripts/training/backup_artifacts.py",
+        "urn:blue-lodge:module:scripts/training/forge.py",
+        "urn:blue-lodge:module:scripts/training/check_credits.py"
       ],
       "dependsOn": [
         {
@@ -11424,6 +11149,12 @@
         },
         {
           "@id": "urn:blue-lodge:module:scripts/training/backup_artifacts.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:scripts/training/forge.py"
+        },
+        {
+          "@id": "urn:blue-lodge:module:scripts/training/check_credits.py"
         }
       ],
       "exports": []
@@ -11649,7 +11380,8 @@
       "dependencies": [
         "urn:blue-lodge:module:lib/sys/kali_tyler_ctl.sh",
         "urn:blue-lodge:module:lib/tools/tyler_guardian.py",
-        "urn:blue-lodge:module:lib/tools/mcp.sh"
+        "urn:blue-lodge:module:lib/tools/mcp.sh",
+        "urn:blue-lodge:module:swarm_daemon.py"
       ],
       "dependsOn": [
         {
@@ -11660,6 +11392,9 @@
         },
         {
           "@id": "urn:blue-lodge:module:lib/tools/mcp.sh"
+        },
+        {
+          "@id": "urn:blue-lodge:module:swarm_daemon.py"
         }
       ],
       "exports": []
@@ -11999,23 +11734,6 @@
         "scan",
         "gitleaks",
         "commit"
-      ]
-    },
-    {
-      "@id": "urn:blue-lodge:module:scripts/security/emudhra_g3_remediate.sh",
-      "@type": "SoftwareSourceCode",
-      "name": "emudhra_g3_remediate.sh",
-      "path": "scripts/security/emudhra_g3_remediate.sh",
-      "programmingLanguage": "Bash",
-      "encodingFormat": "text/x-shellscript",
-      "description": "eMudhra 'emSign ECC Root CA - G3' certifi exposure remediation",
-      "stability": "stable",
-      "isPartOf": "urn:blue-lodge:subsystem:scripts",
-      "dependencies": [],
-      "dependsOn": [],
-      "exports": [
-        "resolve_python",
-        "g3c"
       ]
     },
     {
@@ -13782,63 +13500,6 @@
       "about": "urn:blue-lodge:core"
     },
     {
-      "@id": "urn:blue-lodge:doc:lora-tuning-playbook",
-      "@type": [
-        "TechArticle",
-        "DigitalDocument"
-      ],
-      "name": "Blue Lodge Sovereign LoRA Fine-Tuning Playbook",
-      "headline": "Blue Lodge Sovereign LoRA Fine-Tuning Playbook",
-      "description": "Mathematical specifications and operational blueprints for multi-track LoRA fine-tuning, cloud Colab fleet management, analytical multi-LoRA concatenation, and GRPO validation.",
-      "path": "docs/BLUE_LODGE_LORA_TUNING_PLAYBOOK.md",
-      "encodingFormat": "text/markdown",
-      "keywords": [
-        "lora",
-        "fine-tuning",
-        "colab",
-        "grpo",
-        "adapters",
-        "svd-truncation"
-      ],
-      "isPartOf": "urn:blue-lodge:subsystem:core",
-      "related": [
-        "urn:blue-lodge:doc:index",
-        "urn:blue-lodge:doc:dataset-forge",
-        "urn:blue-lodge:doc:training-run-manager",
-        "urn:blue-lodge:doc:models",
-        "urn:blue-lodge:doc:sovereign-foundation-model-playbook"
-      ],
-      "about": "urn:blue-lodge:core"
-    },
-    {
-      "@id": "urn:blue-lodge:doc:model-expansion-playbook",
-      "@type": [
-        "TechArticle",
-        "DigitalDocument"
-      ],
-      "name": "Blue Lodge Sovereign Model Expansion & Continuous Fine-Tuning Playbook",
-      "headline": "Blue Lodge Sovereign Model Expansion & Continuous Fine-Tuning Playbook",
-      "description": "Operational playbook for configuring, preserving, and generalizing the Blue Lodge agentic fine-tuning and in-harness calibration pipeline to new open-weights foundation models.",
-      "path": "docs/BLUE_LODGE_MODEL_EXPANSION_PLAYBOOK.md",
-      "encodingFormat": "text/markdown",
-      "keywords": [
-        "model-expansion",
-        "fine-tuning",
-        "calibration",
-        "foundation-models",
-        "prism"
-      ],
-      "isPartOf": "urn:blue-lodge:subsystem:core",
-      "related": [
-        "urn:blue-lodge:doc:index",
-        "urn:blue-lodge:doc:dataset-forge",
-        "urn:blue-lodge:doc:training-run-manager",
-        "urn:blue-lodge:doc:models",
-        "urn:blue-lodge:doc:sovereign-foundation-model-playbook"
-      ],
-      "about": "urn:blue-lodge:core"
-    },
-    {
       "@id": "urn:blue-lodge:doc:command-dispatch",
       "@type": [
         "TechArticle",
@@ -14319,6 +13980,9 @@
         "urn:blue-lodge:doc:tuning",
         "urn:blue-lodge:doc:instrument-rack",
         "urn:blue-lodge:doc:inference-fabric",
+        "urn:blue-lodge:doc:swarm-dual-ring-mtls-plan",
+        "urn:blue-lodge:doc:swarm-networking-and-firewall",
+        "urn:blue-lodge:doc:swarm-autonomous-dialogue-plan",
         "urn:blue-lodge:doc:backend-validation",
         "urn:blue-lodge:doc:proxmox-gpu-setup",
         "urn:blue-lodge:doc:adreno-gpu-setup",
@@ -14496,22 +14160,6 @@
         "urn:blue-lodge:doc:models",
         "urn:blue-lodge:doc:tuning"
       ],
-      "about": "urn:blue-lodge:core"
-    },
-    {
-      "@id": "urn:blue-lodge:doc:local-cardano-node-deployment-plan",
-      "@type": [
-        "TechArticle",
-        "DigitalDocument"
-      ],
-      "name": "Sovereign Cardano Node, Ogmios & Kupo Infrastructure Blueprint",
-      "headline": "Sovereign Cardano Node, Ogmios & Kupo Infrastructure Blueprint",
-      "description": "**Status:** Implementation Complete & Ready for Activation",
-      "path": "docs/LOCAL_CARDANO_NODE_DEPLOYMENT_PLAN.md",
-      "encodingFormat": "text/markdown",
-      "keywords": [],
-      "isPartOf": "urn:blue-lodge:subsystem:docs",
-      "related": [],
       "about": "urn:blue-lodge:core"
     },
     {
@@ -14736,36 +14384,6 @@
       "about": "urn:blue-lodge:core"
     },
     {
-      "@id": "urn:blue-lodge:doc:neurips-2026-champion-v5",
-      "@type": [
-        "TechArticle",
-        "DigitalDocument"
-      ],
-      "name": "Sovereign Long-Horizon Agentic Reasoning via Hybrid SSM-Attention Macroblock Distillation (Champion-v5)",
-      "headline": "Sovereign Long-Horizon Agentic Reasoning via Hybrid SSM-Attention Macroblock Distillation (Champion-v5)",
-      "description": "NeurIPS 2026 research monograph: layerwise heterogeneous hybridization (39 Mamba-2 SSM + 13 Attention layers), structured post-training quantization, and multi-domain GRPO.",
-      "path": "docs/NEURIPS_2026_BLUE_LLAMA_CHAMPION_V5.md",
-      "encodingFormat": "text/markdown",
-      "keywords": [
-        "research",
-        "neurips",
-        "mamba-2",
-        "ssm",
-        "distillation",
-        "grpo",
-        "champion-v5"
-      ],
-      "isPartOf": "urn:blue-lodge:subsystem:core",
-      "related": [
-        "urn:blue-lodge:doc:index",
-        "urn:blue-lodge:doc:research-verifier",
-        "urn:blue-lodge:doc:sovereign-foundation-model-playbook",
-        "urn:blue-lodge:doc:blue-lodge-lora-tuning-playbook",
-        "urn:blue-lodge:doc:qwen38-frontier-research-agenda"
-      ],
-      "about": "urn:blue-lodge:core"
-    },
-    {
       "@id": "urn:blue-lodge:doc:okf-knowledge-graph",
       "@type": [
         "TechArticle",
@@ -14821,39 +14439,6 @@
         "urn:blue-lodge:doc:docker-sandbox",
         "urn:blue-lodge:doc:mcp",
         "urn:blue-lodge:doc:architecture"
-      ],
-      "about": "urn:blue-lodge:core"
-    },
-    {
-      "@id": "urn:blue-lodge:doc:perimeter-rf-security-bom-and-architecture",
-      "@type": [
-        "TechArticle",
-        "DigitalDocument"
-      ],
-      "name": "Sovereign Property Perimeter RF Security \u2014 Compass Tomography Architecture & Temporary-Install BOM",
-      "headline": "Sovereign Property Perimeter RF Security \u2014 Compass Tomography Architecture & Temporary-Install BOM",
-      "description": "Complete architecture for George's compass-calibrated Wi-Fi/Airlock perimeter security guard and a non-destructive (<5-year, zero-drill) Bill of Materials (BOM) for 802.11 CSI, 24 GHz mmWave through-glass radar, Sub-GHz TPMS/ISM, temporary mounts, power supplies, and RF instruments.",
-      "path": "docs/PERIMETER_RF_SECURITY_BOM_AND_ARCHITECTURE.md",
-      "encodingFormat": "text/markdown",
-      "keywords": [
-        "tyler",
-        "perimeter",
-        "rf-mesh",
-        "fresnel",
-        "csi",
-        "mmwave",
-        "sdr",
-        "bom",
-        "hardware",
-        "security"
-      ],
-      "isPartOf": "urn:blue-lodge:subsystem:security",
-      "related": [
-        "urn:blue-lodge:doc:index",
-        "urn:blue-lodge:doc:tyler-operator-and-rf-mesh-guide",
-        "urn:blue-lodge:doc:sdr-lab-operator-and-user-guide",
-        "urn:blue-lodge:doc:event-bus-and-osint-pipeline",
-        "urn:blue-lodge:doc:mqtt"
       ],
       "about": "urn:blue-lodge:core"
     },
@@ -14996,35 +14581,6 @@
         "urn:blue-lodge:doc:inference-fabric",
         "urn:blue-lodge:doc:instrument-rack",
         "urn:blue-lodge:doc:backend-validation"
-      ],
-      "about": "urn:blue-lodge:core"
-    },
-    {
-      "@id": "urn:blue-lodge:doc:qwen38-research-agenda",
-      "@type": [
-        "TechArticle",
-        "DigitalDocument"
-      ],
-      "name": "Qwen 3.8 27B Frontier Research Agenda & Execution Blueprint",
-      "headline": "Qwen 3.8 27B Frontier Research Agenda & Execution Blueprint",
-      "description": "Frontier research agenda for Qwen 3.8 27B: sub-1.58b ternary quantization, MTP layer grafting (blk.64), vision tower compatibility, and live Bonsai benchmarking.",
-      "path": "docs/QWEN38_FRONTIER_RESEARCH_AGENDA.md",
-      "encodingFormat": "text/markdown",
-      "keywords": [
-        "research",
-        "qwen38",
-        "quantization",
-        "mtp",
-        "vision-tower",
-        "bonsai"
-      ],
-      "isPartOf": "urn:blue-lodge:subsystem:core",
-      "related": [
-        "urn:blue-lodge:doc:index",
-        "urn:blue-lodge:doc:sub-158b-quantization-research-plan",
-        "urn:blue-lodge:doc:neurips-2026-blue-llama-champion-v5",
-        "urn:blue-lodge:doc:sovereign-foundation-model-playbook",
-        "urn:blue-lodge:doc:models"
       ],
       "about": "urn:blue-lodge:core"
     },
@@ -15496,51 +15052,6 @@
       "about": "urn:blue-lodge:core"
     },
     {
-      "@id": "urn:blue-lodge:doc:sovereign-dolos-and-autonomous-trading-blueprint",
-      "@type": [
-        "TechArticle",
-        "DigitalDocument"
-      ],
-      "name": "Sovereign Dolos Node & Autonomous Cardano DEX Trading Engine Blueprint",
-      "headline": "Sovereign Dolos Node & Autonomous Cardano DEX Trading Engine Blueprint",
-      "description": "**Status:** Architecture Approved via /grill-me Alignment",
-      "path": "docs/SOVEREIGN_DOLOS_AND_AUTONOMOUS_TRADING_BLUEPRINT.md",
-      "encodingFormat": "text/markdown",
-      "keywords": [],
-      "isPartOf": "urn:blue-lodge:subsystem:docs",
-      "related": [],
-      "about": "urn:blue-lodge:core"
-    },
-    {
-      "@id": "urn:blue-lodge:doc:sovereign-foundation-model-playbook",
-      "@type": [
-        "TechArticle",
-        "DigitalDocument"
-      ],
-      "name": "Sovereign Foundation Model Optimization Playbook",
-      "headline": "Sovereign Foundation Model Optimization Playbook",
-      "description": "End-to-end mathematical specifications for foundation model distillation, ternary quantization (PTQ1_0), MTP speculative decoding, and GRPO alignment.",
-      "path": "docs/SOVEREIGN_FOUNDATION_MODEL_PLAYBOOK.md",
-      "encodingFormat": "text/markdown",
-      "keywords": [
-        "foundation-models",
-        "distillation",
-        "quantization",
-        "ptq",
-        "mtp",
-        "grpo"
-      ],
-      "isPartOf": "urn:blue-lodge:subsystem:core",
-      "related": [
-        "urn:blue-lodge:doc:index",
-        "urn:blue-lodge:doc:blue-lodge-lora-tuning-playbook",
-        "urn:blue-lodge:doc:models",
-        "urn:blue-lodge:doc:dataset-forge",
-        "urn:blue-lodge:doc:neurips-2026-blue-llama-champion-v5"
-      ],
-      "about": "urn:blue-lodge:core"
-    },
-    {
       "@id": "urn:blue-lodge:doc:streaming-pipeline",
       "@type": [
         "TechArticle",
@@ -15571,30 +15082,74 @@
       "about": "urn:blue-lodge:core"
     },
     {
-      "@id": "urn:blue-lodge:doc:sub-158b-quantization",
+      "@id": "urn:blue-lodge:doc:swarm-autonomous-dialogue-plan",
       "@type": [
         "TechArticle",
         "DigitalDocument"
       ],
-      "name": "Sub-1.58b Quantization Research & Experimentation Plan",
-      "headline": "Sub-1.58b Quantization Research & Experimentation Plan",
-      "description": "Information-theoretic research plan for sub-1.58b ternary quantization: 2:4 structural sparsity, delta modulation, Booth trit recoding, and E8 Gosset lattice vector quantization.",
-      "path": "docs/SUB_158B_QUANTIZATION_RESEARCH_PLAN.md",
+      "name": "Blue Lodge Swarm \u2014 Fleet Sync Auth, Autonomous MQTT Peer Dialogue & Async Promises (v2.4 Spec)",
+      "headline": "Blue Lodge Swarm \u2014 Fleet Sync Auth, Autonomous MQTT Peer Dialogue & Async Promises (v2.4 Spec)",
+      "description": "Documentation for Blue Lodge Swarm \u2014 Fleet Sync Auth, Autonomous MQTT Peer Dialogue & Async Promises (v2.4 Spec).",
+      "path": "docs/SWARM_AUTONOMOUS_DIALOGUE_PLAN.md",
+      "encodingFormat": "text/markdown",
+      "keywords": [],
+      "isPartOf": "urn:blue-lodge:subsystem:docs",
+      "related": [],
+      "about": "urn:blue-lodge:core"
+    },
+    {
+      "@id": "urn:blue-lodge:doc:swarm-dual-ring-mtls-plan",
+      "@type": [
+        "TechArticle",
+        "DigitalDocument"
+      ],
+      "name": "Dual-Ring Federated Swarm, Multi-Byte Addressing, Priority Scaling & Automated Swarm CA Plan",
+      "headline": "Dual-Ring Federated Swarm, Multi-Byte Addressing, Priority Scaling & Automated Swarm CA Plan",
+      "description": "Approved architecture and execution plan for Blue Lodge Swarm v2.3: dedicated automated Swarm CA on George, key-never-leaves-node CSR mTLS enrollment, bounded dual-ring topology, 8B+2B wire addressing, blended tier+latency ranking, and proportional FIFO IPC priority scaling.",
+      "path": "docs/SWARM_DUAL_RING_MTLS_PLAN.md",
       "encodingFormat": "text/markdown",
       "keywords": [
-        "research",
-        "quantization",
-        "ternary",
-        "sparsity",
-        "bitnet",
-        "lattice"
+        "swarm",
+        "mqtt",
+        "mtls",
+        "pki",
+        "fifo-ipc",
+        "addressing",
+        "plan"
       ],
-      "isPartOf": "urn:blue-lodge:subsystem:core",
+      "isPartOf": "urn:blue-lodge:subsystem:agents",
       "related": [
         "urn:blue-lodge:doc:index",
-        "urn:blue-lodge:doc:qwen38-frontier-research-agenda",
-        "urn:blue-lodge:doc:neurips-2026-blue-llama-champion-v5",
-        "urn:blue-lodge:doc:sovereign-foundation-model-playbook"
+        "urn:blue-lodge:doc:inference-fabric",
+        "urn:blue-lodge:doc:models"
+      ],
+      "about": "urn:blue-lodge:core"
+    },
+    {
+      "@id": "urn:blue-lodge:doc:swarm-networking-and-firewall",
+      "@type": [
+        "TechArticle",
+        "DigitalDocument"
+      ],
+      "name": "Swarm Networking, Firewall Hand-Holding & Custom Port Configuration",
+      "headline": "Swarm Networking, Firewall Hand-Holding & Custom Port Configuration",
+      "description": "Operator guide for exposing Blue Lodge Swarm v2.3 mTLS MQTT and CSR enrollment across LAN, WSL2 Mirrored, WSL2 NAT/k3s, Native Linux, and Tailscale, including custom port configuration and automated firewall scripts.",
+      "path": "docs/SWARM_NETWORKING_AND_FIREWALL.md",
+      "encodingFormat": "text/markdown",
+      "keywords": [
+        "swarm",
+        "firewall",
+        "networking",
+        "mtls",
+        "wsl2",
+        "custom-ports",
+        "guide"
+      ],
+      "isPartOf": "urn:blue-lodge:subsystem:agents",
+      "related": [
+        "urn:blue-lodge:doc:index",
+        "urn:blue-lodge:doc:swarm-dual-ring-mtls-plan",
+        "urn:blue-lodge:doc:inference-fabric"
       ],
       "about": "urn:blue-lodge:core"
     },
@@ -15845,22 +15400,6 @@
         "urn:blue-lodge:doc:phone-integration",
         "urn:blue-lodge:doc:backend-validation"
       ],
-      "about": "urn:blue-lodge:core"
-    },
-    {
-      "@id": "urn:blue-lodge:doc:k8s-coexistence-plan",
-      "@type": [
-        "TechArticle",
-        "DigitalDocument"
-      ],
-      "name": "Non-Breaking Kubernetes Coexistence Plan (\"Sovereign Pod\" & Full Compose Fleet Architecture)",
-      "headline": "Non-Breaking Kubernetes Coexistence Plan (\"Sovereign Pod\" & Full Compose Fleet Architecture)",
-      "description": "Documentation for Non-Breaking Kubernetes Coexistence Plan (\"Sovereign Pod\" & Full Compose Fleet Architecture).",
-      "path": "docs/k8s_coexistence_plan.md",
-      "encodingFormat": "text/markdown",
-      "keywords": [],
-      "isPartOf": "urn:blue-lodge:subsystem:docs",
-      "related": [],
       "about": "urn:blue-lodge:core"
     },
     {

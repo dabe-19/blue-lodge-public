@@ -88,7 +88,7 @@
 .desk-card-title { display: flex; justify-content: space-between; align-items: center; font-size: 10px; font-weight: 700; letter-spacing: .1em; color: var(--text-muted); margin-bottom: 8px; text-transform: uppercase; }
 .desk-card-title .accent { color: var(--accent); }
 
-.desk-chart-shell { position: relative; height: 460px; border-radius: 8px; overflow: hidden; background: #0a0e16; }
+.desk-chart-shell { position: relative; height: clamp(260px, 46dvh, 460px); border-radius: 8px; overflow: hidden; background: #0a0e16; }
 #deskChart { position: absolute; inset: 0; }
 .desk-chart-legend { position: absolute; left: 10px; top: 8px; z-index: 3; pointer-events: none; font-family: var(--font-mono); font-size: 11px; color: var(--text-main); text-shadow: 0 1px 2px #000; }
 .desk-chart-legend .muted { color: var(--text-muted); }
@@ -122,6 +122,12 @@
 .desk-btn.danger { background: var(--status-error-bg); color: var(--status-error-text-highlight); border-color: var(--status-error-border); }
 .desk-btn.go { background: rgba(16,185,129,.12); color: #34d399; border-color: rgba(16,185,129,.4); }
 .desk-btn.sm { padding: 3px 7px; font-size: 9px; }
+.desk-default-pair-btn { font-family: var(--font-mono); white-space: nowrap; }
+.desk-default-pair-btn.is-default {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.12);
+}
 
 .desk-result { margin-top: 8px; background: rgba(0,0,0,.4); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px; font-family: var(--font-mono); font-size: 10px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
 .desk-result:empty { display: none; }

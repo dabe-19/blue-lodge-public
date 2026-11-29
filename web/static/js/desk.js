@@ -16,8 +16,43 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+  const DEFAULT_PAIR_KEY = 'george-default-ada-pair';
+  const DEFAULT_PAIR_FALLBACK = 'NIGHT';
+  const KNOWN_BOOK_ASSETS = ['NIGHT', 'IAG', 'SNEK', 'MIN', 'WMTX', 'DJED', 'USDM', 'USDCX', 'HOSKY'];
+
+  function getDefaultPair() {
+    try {
+      const saved = localStorage.getItem(DEFAULT_PAIR_KEY);
+      if (saved && KNOWN_BOOK_ASSETS.includes(saved)) return saved;
+    } catch (_) { /* storage blocked */ }
+    return DEFAULT_PAIR_FALLBACK;
+  }
+
+  function setDefaultPair(asset) {
+    const clean = KNOWN_BOOK_ASSETS.includes(asset) ? asset : DEFAULT_PAIR_FALLBACK;
+    try {
+      localStorage.setItem(DEFAULT_PAIR_KEY, clean);
+    } catch (_) { /* storage blocked */ }
+    syncDefaultPairBtn();
+    window.dispatchEvent(new CustomEvent('lodge:default-pair-changed', { detail: { asset: clean } }));
+    return clean;
+  }
+
+  function syncDefaultPairBtn() {
+    const btn = $('deskSetDefaultPairBtn');
+    if (!btn) return;
+    const saved = getDefaultPair();
+    const isDef = state.asset === saved;
+    btn.classList.toggle('is-default', isDef);
+    btn.textContent = isDef ? '★ DEFAULT' : '☆ SET DEFAULT';
+    btn.title = isDef
+      ? `${state.asset} / ADA is your default chart pair (saved locally)`
+      : `Set ${state.asset} / ADA as your default chart pair (currently ${saved} / ADA)`;
+    btn.setAttribute('aria-pressed', isDef ? 'true' : 'false');
+  }
+
   const state = {
-    asset: 'IAG', tf: 'hour', agg: 1, dir: 'buy',
+    asset: getDefaultPair(), tf: 'hour', agg: 1, dir: 'buy',
     chart: null, candles: null, volume: null,
     cone: [], kalmanSeries: [], pegSeries: [], cvdSeries: null, adaUsdSeries: null,
     priceLines: [], ticketLine: null,
@@ -793,7 +828,6 @@
   let selectedCointPair = null;
   let selectedBookAsset = null;
   const bookDataCache = {};
-  const KNOWN_BOOK_ASSETS = ['IAG', 'SNEK', 'MIN', 'WMTX', 'DJED', 'USDM', 'NIGHT', 'USDCX', 'HOSKY'];
 
   function renderSpreadCorridorSvg(p) {
     const series = p.corridor_series || [];
@@ -888,7 +922,7 @@
 
   async function renderOrderBook(container, asset) {
     if (!container) return;
-    const targetAsset = asset || selectedBookAsset || state.asset || 'IAG';
+    const targetAsset = asset || selectedBookAsset || state.asset || getDefaultPair();
     container.replaceChildren();
 
     // 1. Header with title & pair switcher
@@ -917,8 +951,10 @@
           onclick: () => {
             state.asset = targetAsset;
             if ($('deskAsset')) $('deskAsset').value = targetAsset;
+            syncDefaultPairBtn();
             $('deskPrice').value = '';
             loadChart();
+            loadCoverageTriangleSummary(state.asset);
           },
         })
       ),
@@ -2565,8 +2601,16 @@
     $('deskOpenExplorerLink')?.addEventListener('click', () => {
       if (window.LodgeExplorer) window.LodgeExplorer.open();
     });
+    state.asset = getDefaultPair();
+    if ($('deskAsset')) $('deskAsset').value = state.asset;
+    syncDefaultPairBtn();
+    $('deskSetDefaultPairBtn')?.addEventListener('click', () => {
+      const saved = setDefaultPair(state.asset);
+      log(`Default ADA chart pair set to ${saved} / ADA`, 'ok');
+    });
     $('deskAsset').addEventListener('change', (e) => {
       state.asset = e.target.value;
+      syncDefaultPairBtn();
       $('deskPrice').value = '';
       loadChart();
       loadCoverageTriangleSummary(state.asset);
@@ -2672,7 +2716,7 @@
   }
 
   async function loadCoverageTriangleSummary(asset) {
-    const curAsset = asset || state.asset || 'SNEK';
+    const curAsset = asset || state.asset || getDefaultPair();
     const tsNode = $('fadellDeskTimestamp');
     if (tsNode) tsNode.textContent = 'SYNCING…';
     try {
@@ -2964,6 +3008,8 @@
       else if (!state.inited) init();
     },
     init: () => { if (!state.inited) init(); },
+    getDefaultPair,
+    setDefaultPair,
     reload: () => {
       if (!state.inited) init();
       else {

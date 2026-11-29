@@ -37,13 +37,35 @@ set -uo pipefail
 # never via $HOME/blue-lodge (which is the live install).
 GEORGE_TEST_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export GEORGE_TEST_REPO
-if [ -z "${GEORGE_TEST_ALLOW_LIVE_STATE:-}" ] && [ -z "${GEORGE_TEST_SANDBOX:-}" ]; then
-    GEORGE_TEST_SANDBOX="$(mktemp -d /tmp/george-test-sandbox-XXXXXX)"
-    export GEORGE_TEST_SANDBOX
-    export GEORGE_DIR="$GEORGE_TEST_SANDBOX/.george"
-    export GEORGE_CONFIG_DIR="$GEORGE_DIR"
-    export LODGE_SANDBOX_BASE="$GEORGE_TEST_SANDBOX/.sandboxes"
-    mkdir -p "$GEORGE_DIR" "$LODGE_SANDBOX_BASE"
+_FRAMEWORK_OWNS_SANDBOX=0
+if [ -z "${GEORGE_TEST_ALLOW_LIVE_STATE:-}" ]; then
+    if [ -n "${GEORGE_DIR:-}" ] && [[ "$GEORGE_DIR" == /tmp/* ]]; then
+        # Respect already-isolated hermetic runner sandbox (e.g. hermetic_test_runner.sh)
+        export GEORGE_TEST_SANDBOX="${GEORGE_TEST_SANDBOX:-$(dirname "$GEORGE_DIR")}"
+        export GEORGE_CONFIG_DIR="${GEORGE_CONFIG_DIR:-$GEORGE_DIR}"
+        export LODGE_SANDBOX_BASE="${LODGE_SANDBOX_BASE:-$GEORGE_TEST_SANDBOX/.sandboxes}"
+        mkdir -p "$GEORGE_DIR" "$LODGE_SANDBOX_BASE" 2>/dev/null || true
+    elif [ -z "${GEORGE_TEST_SANDBOX:-}" ]; then
+        GEORGE_TEST_SANDBOX="$(mktemp -d /tmp/george-test-sandbox-XXXXXX)"
+        _FRAMEWORK_OWNS_SANDBOX=1
+        export GEORGE_TEST_SANDBOX
+        export GEORGE_DIR="$GEORGE_TEST_SANDBOX/.george"
+        export GEORGE_CONFIG_DIR="$GEORGE_DIR"
+        export LODGE_SANDBOX_BASE="$GEORGE_TEST_SANDBOX/.sandboxes"
+        mkdir -p "$GEORGE_DIR" "$LODGE_SANDBOX_BASE"
+    fi
+    # Redirect all runtime state directories into the isolated sandbox so no test can leak
+    # events, alerts, telemetry, or IPC artifacts into the live workspace .george/.
+    export RECALL_DB="${RECALL_DB:-$GEORGE_DIR/recall.db}"
+    export JOURNAL_FILE="${JOURNAL_FILE:-$GEORGE_TEST_SANDBOX/journal.md}"
+    export GEORGE_RUNTIME_DIR="${GEORGE_RUNTIME_DIR:-$GEORGE_TEST_SANDBOX/runtime}"
+    export TELEMETRY_DIR="$GEORGE_DIR/telemetry"
+    export TELEMETRY_ACTIVE_DIR="$GEORGE_DIR/telemetry/active"
+    export FIFO_IPC_DIR="$GEORGE_DIR/ipc"
+    export SUBAGENTS_REGISTRY="$GEORGE_DIR/subagents.json"
+    export REMEDIATION_DIR="$GEORGE_DIR/remediation"
+    export EVENT_BUS_DIR="$GEORGE_DIR/event_bus"
+    mkdir -p "$TELEMETRY_ACTIVE_DIR" "$FIFO_IPC_DIR" "$GEORGE_RUNTIME_DIR" 2>/dev/null || true
 fi
 
 # ── Hermetic Test Environment Sanitization ─────────────────────
@@ -404,12 +426,18 @@ _TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export LODGE_DIR="$(dirname "$_TESTS_DIR")"
 # Redirect stdin of the test shell to /dev/null so any interactive prompts immediately return EOF and do not hang/suspend.
 exec 0</dev/null
-_FRAMEWORK_CONFIG_DIR=$(mktemp -d /tmp/george-test-config-XXXXXX)
-export GEORGE_CONFIG_DIR="$_FRAMEWORK_CONFIG_DIR"
+if [ -n "${GEORGE_TEST_SANDBOX:-}" ]; then
+    _FRAMEWORK_CONFIG_DIR=""
+    export GEORGE_CONFIG_DIR="${GEORGE_CONFIG_DIR:-$GEORGE_DIR}"
+else
+    _FRAMEWORK_CONFIG_DIR=$(mktemp -d /tmp/george-test-config-XXXXXX)
+    export GEORGE_CONFIG_DIR="$_FRAMEWORK_CONFIG_DIR"
+fi
 # Cleanup on exit and enforce non-zero exit if any assertions failed even if test_end was omitted
 _framework_on_exit() {
     local ec=$?
-    rm -rf "$_FRAMEWORK_CONFIG_DIR" 2>/dev/null || true
+    [ -n "${_FRAMEWORK_CONFIG_DIR:-}" ] && rm -rf "$_FRAMEWORK_CONFIG_DIR" 2>/dev/null || true
+    [ "${_FRAMEWORK_OWNS_SANDBOX:-0}" -eq 1 ] && [ -n "${GEORGE_TEST_SANDBOX:-}" ] && rm -rf "$GEORGE_TEST_SANDBOX" 2>/dev/null || true
     if [ "${_TEST_ENDED:-0}" -eq 0 ] && [ "${_TEST_TOTAL:-0}" -gt 0 ]; then
         test_end || ec=1
     elif [ "${_TEST_FAILED:-0}" -gt 0 ]; then

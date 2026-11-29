@@ -2211,6 +2211,26 @@ ipc_acquire_inference_lease() {
     local my_pid="${BASHPID:-$$}"
     local task_name="${2:-task_${my_pid}}"
     local timeout="${3:-60}"
+
+    export ACTIVE_TASK_ID="$task_name"
+    export ACTIVE_TASK_PRIORITY="$prio"
+
+    # Inherited Swarm parent lease: parent swarm_daemon._execute_inbound_task already holds
+    # the proportionally-scaled FIFO lease for this endpoint — avoid self-deadlock on 1-slot GPUs!
+    if [ -n "${SWARM_LEASE_HELD_ENDPOINT:-}" ] && { [ "${ACTIVE_ENDPOINT_ID:-slot_0}" = "$SWARM_LEASE_HELD_ENDPOINT" ] || [ -z "${ACTIVE_ENDPOINT_ID:-}" ]; }; then
+        [ -n "${SWARM_LEASE_HELD_ID:-}" ] && export ACTIVE_LEASE_ID="$SWARM_LEASE_HELD_ID"
+        [ -n "${SWARM_LEASE_HELD_EPOCH:-}" ] && export ACTIVE_LEASE_EPOCH="$SWARM_LEASE_HELD_EPOCH"
+        return 0
+    fi
+
+    # Unified single-source-of-truth lease lock:
+    # Remote endpoints OR named local endpoints (outside legacy hermetic tests)
+    # acquire through lease_manager.py / HTTP / MQTT so local & remote peers share ONE lock!
+    if [ -n "${ACTIVE_ENDPOINT_LODGE_WEB_URL:-}" ] || [ "${ACTIVE_ENDPOINT_KIND:-}" = "standalone_shared" ] || [ "${ACTIVE_ENDPOINT_KIND:-}" = "swarm_peer" ] || { [ -n "${ACTIVE_ENDPOINT_ID:-}" ] && [ "${_LODGE_TESTING:-0}" != "1" ]; }; then
+        ipc_endpoint_acquire "${ACTIVE_ENDPOINT_ID:-slot_0}" "$prio" "$task_name" "$timeout" 0
+        return $?
+    fi
+
     local slot_dir
     slot_dir=$(ipc_inference_slot_dir)
     local lease_file="$slot_dir/lease.json"
@@ -2246,6 +2266,12 @@ ipc_acquire_inference_lease() {
             base=$(_ipc_global_slot_base)
             local t1_sf="${base}/channels/tier_1_slot/state.json"
             [ -f "$t1_sf" ] && _ipc_state_patch "$t1_sf" "credits=0" "backpressure=true" "paused_by=${my_pid}" "last_activity=$(_ipc_now)" 2>/dev/null || true
+            # Mirror into per-endpoint bounded-peer state machine (non-blocking)
+            if [ -n "${ACTIVE_ENDPOINT_ID:-}" ] && [ "${_LODGE_TESTING:-0}" != "1" ]; then
+                GEORGE_DIR="$GEORGE_DIR" "$(_ipc_py)" "$LODGE_DIR/lib/ipc/lease_manager.py" acquire \
+                    --endpoint "$ACTIVE_ENDPOINT_ID" --task "$task_name" --priority "$prio" \
+                    --compute-class "${LODGE_COMPUTE_CLASS:-full_compute}" >/dev/null 2>&1 || true
+            fi
             return 0
         fi
 
@@ -2260,19 +2286,7 @@ ipc_acquire_inference_lease() {
     done
 }
 
-_ipc_pid_is_alive() {
-    local pid="$1"
-    [ -n "$pid" ] && [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-    kill -0 "$pid" 2>/dev/null || return 1
-    if [ -r "/proc/$pid/stat" ]; then
-        local pstat
-        pstat=$(cat "/proc/$pid/stat" 2>/dev/null || true)
-        pstat="${pstat##*) }"
-        pstat="${pstat%% *}"
-        [[ "$pstat" == "Z" || "$pstat" == "X" ]] && return 1
-    fi
-    return 0
-}
+# (Uses canonical _ipc_pid_is_alive defined above, which guards pid > 0 against kill -0 0)
 
 _ipc_eval_inference_lease() {
     local lease_file="$1" prio="$2" task_name="$3" my_start_ts="${4:-0}" waiters_dir="${5:-}"
@@ -2364,6 +2378,14 @@ _ipc_eval_inference_lease() {
 ipc_release_inference_lease() {
     local task_name="${1:-}"
     local my_pid="${BASHPID:-$$}"
+    # Inherited Swarm parent lease is owned & released by parent swarm_daemon._execute_inbound_task
+    if [ -n "${SWARM_LEASE_HELD_ENDPOINT:-}" ] && { [ "${ACTIVE_ENDPOINT_ID:-slot_0}" = "$SWARM_LEASE_HELD_ENDPOINT" ] || [ -z "${ACTIVE_ENDPOINT_ID:-}" ]; }; then
+        return 0
+    fi
+    if [ -n "${ACTIVE_ENDPOINT_LODGE_WEB_URL:-}" ] || [ "${ACTIVE_ENDPOINT_KIND:-}" = "standalone_shared" ] || [ "${ACTIVE_ENDPOINT_KIND:-}" = "swarm_peer" ] || { [ -n "${ACTIVE_ENDPOINT_ID:-}" ] && [ "${_LODGE_TESTING:-0}" != "1" ]; }; then
+        ipc_endpoint_release "${ACTIVE_ENDPOINT_ID:-slot_0}" "$task_name" "${ACTIVE_LEASE_ID:-}"
+        return $?
+    fi
     local slot_dir base
     slot_dir=$(ipc_inference_slot_dir)
     base=$(_ipc_global_slot_base)
@@ -2374,6 +2396,10 @@ ipc_release_inference_lease() {
     local rc=$?
     local t1_sf="${base}/channels/tier_1_slot/state.json"
     [ -f "$t1_sf" ] && _ipc_state_reset_credits "$t1_sf" 1 2>/dev/null || true
+    if [ -n "${ACTIVE_ENDPOINT_ID:-}" ] && [ "${_LODGE_TESTING:-0}" != "1" ]; then
+        GEORGE_DIR="$GEORGE_DIR" "$(_ipc_py)" "$LODGE_DIR/lib/ipc/lease_manager.py" release \
+            --endpoint "$ACTIVE_ENDPOINT_ID" --task "${task_name:-${ACTIVE_TASK_ID:-}}" >/dev/null 2>&1 || true
+    fi
     return $rc
 }
 
@@ -2389,4 +2415,155 @@ _ipc_do_release_lease() {
         rm -f "$lease_file" 2>/dev/null || true
     fi
     return 0
+}
+
+# ── Multi-Endpoint Bounded-Peer Priority FIFO Leases (Local + HTTP + MQTT) ──
+_ipc_py() {
+    if [ -x "${LODGE_DIR}/.venv/bin/python" ]; then
+        printf '%s' "${LODGE_DIR}/.venv/bin/python"
+    else
+        printf '%s' "python3"
+    fi
+}
+
+# Acquire a priority FIFO inference lease scoped to a specific endpoint_id.
+# Transparently routes to:
+#   1. Direct HTTP lease API (<lodge_web_url>/api/ipc/leases/acquire) when
+#      ACTIVE_ENDPOINT_LODGE_WEB_URL is set (coordinates direct curl peers
+#      without requiring MQTT!).
+#   2. Local atomic lease_manager.py (which shares state with swarm_lease_arbiter.py).
+# Exports ACTIVE_TASK_ID, ACTIVE_TASK_PRIORITY, ACTIVE_LEASE_ID for llm.sh X-Lodge-* headers.
+# Usage: ipc_endpoint_acquire <endpoint_id> <priority> <task_name> [timeout=60] [allow_spillover=0]
+ipc_endpoint_acquire() {
+    local ep_id="${1:-${ACTIVE_ENDPOINT_ID:-slot_0}}"
+    local prio="${2:-$IPC_PRIO_CRON}"
+    local task_name="${3:-task_${BASHPID:-$$}}"
+    local timeout="${4:-60}"
+    local allow_spillover="${5:-0}"
+    local node_id="${LODGE_NODE_NAME:-$(hostname -s 2>/dev/null || echo lodge-node)}"
+    local cclass="${LODGE_COMPUTE_CLASS:-full_compute}"
+
+    export ACTIVE_TASK_ID="$task_name"
+    export ACTIVE_TASK_PRIORITY="$prio"
+
+    local _py
+    _py=$(_ipc_py)
+    local _web_url="${ACTIVE_ENDPOINT_LODGE_WEB_URL:-}"
+    local _resp="" _rc=0
+
+    if [ -n "$_web_url" ]; then
+        local -a _hargs=(
+            "$_py" "$LODGE_DIR/lib/ipc/swarm_lease_arbiter.py" http-acquire
+            --web-url "$_web_url"
+            --endpoint "$ep_id"
+            --node "$node_id"
+            --task "$task_name"
+            --priority "$prio"
+            --wait-timeout "$timeout"
+        )
+        [ "$allow_spillover" = "1" ] && _hargs+=(--allow-spillover)
+        [ -n "${ACTIVE_ENDPOINT_AUTH_SECRET_REF:-}" ] && _hargs+=(--token-ref "$ACTIVE_ENDPOINT_AUTH_SECRET_REF")
+        [ -n "${ACTIVE_ENDPOINT_TLS_CA:-}" ] && _hargs+=(--ca-file "$ACTIVE_ENDPOINT_TLS_CA")
+        [ -n "${ACTIVE_ENDPOINT_TLS_CERT:-}" ] && _hargs+=(--cert-file "$ACTIVE_ENDPOINT_TLS_CERT")
+        [ -n "${ACTIVE_ENDPOINT_TLS_KEY:-}" ] && _hargs+=(--key-file "$ACTIVE_ENDPOINT_TLS_KEY")
+        _resp=$(GEORGE_DIR="$GEORGE_DIR" "${_hargs[@]}" 2>/dev/null) || _rc=$?
+        if [ "$_rc" -eq 0 ]; then
+            ACTIVE_LEASE_ID=$(printf '%s' "$_resp" | jq -r '.lease.lease_id // empty' 2>/dev/null || true)
+            ACTIVE_LEASE_EPOCH=$(printf '%s' "$_resp" | jq -r '.lease.lease_epoch // empty' 2>/dev/null || true)
+            export ACTIVE_LEASE_ID ACTIVE_LEASE_EPOCH
+            return 0
+        fi
+        local _dec
+        _dec=$(printf '%s' "$_resp" | jq -r '.decision // empty' 2>/dev/null || true)
+        [ "$_dec" = "BUSY_SPILLOVER" ] && return $IPC_ERR_BUSY
+        return $IPC_ERR_TIMEOUT
+    fi
+
+    # Local atomic bounded-peer priority FIFO lease loop
+    local _eff_node="${SWARM_LEASE_NODE_ID:-$node_id}"
+    local _eff_transport="${SWARM_LEASE_TRANSPORT:-local}"
+    local _eff_ttl="${SWARM_LEASE_TURN_TTL:-360}"
+    local _start _now _elapsed
+    _start=$(_ipc_now)
+    while :; do
+        local -a _largs=(
+            "$_py" "$LODGE_DIR/lib/ipc/lease_manager.py" acquire
+            --endpoint "$ep_id"
+            --node "$_eff_node"
+            --task "$task_name"
+            --priority "$prio"
+            --ttl "$_eff_ttl"
+            --wait-timeout "$timeout"
+            --compute-class "$cclass"
+            --transport "$_eff_transport"
+        )
+        [ -n "${SWARM_LEASE_RING_ID:-}" ] && _largs+=(--ring-id "$SWARM_LEASE_RING_ID")
+        [ -n "${SWARM_LEASE_ADDR:-}" ] && _largs+=(--swarm-addr "$SWARM_LEASE_ADDR")
+        [ -n "${SWARM_LEASE_QOS_TAG:-}" ] && _largs+=(--qos-tag "$SWARM_LEASE_QOS_TAG")
+        [ "$allow_spillover" = "1" ] && _largs+=(--allow-spillover)
+        _rc=0
+        _resp=$(GEORGE_DIR="$GEORGE_DIR" "${_largs[@]}" 2>/dev/null) || _rc=$?
+        if [ "$_rc" -eq 0 ]; then
+            ACTIVE_LEASE_ID=$(printf '%s' "$_resp" | jq -r '.lease.lease_id // empty' 2>/dev/null || true)
+            ACTIVE_LEASE_EPOCH=$(printf '%s' "$_resp" | jq -r '.lease.lease_epoch // empty' 2>/dev/null || true)
+            export ACTIVE_LEASE_ID ACTIVE_LEASE_EPOCH
+            return 0
+        fi
+        local _dec
+        _dec=$(printf '%s' "$_resp" | jq -r '.decision // empty' 2>/dev/null || true)
+        if [ "$_dec" = "BUSY_SPILLOVER" ] || [ "$_dec" = "STANDBY" ] || [ "$_dec" = "DRAINING" ] || [ "$_dec" = "UNKNOWN_RING" ] || [ "$_dec" = "HOP_TTL_EXHAUSTED" ]; then
+            return $IPC_ERR_BUSY
+        fi
+        _now=$(_ipc_now)
+        _elapsed=$((_now - _start))
+        if [ "$_elapsed" -ge "$timeout" ]; then
+            return $IPC_ERR_TIMEOUT
+        fi
+        _ipc_sleep "${FIFO_POLL_INTERVAL:-0.1}"
+    done
+}
+
+# Release an endpoint-scoped priority FIFO lease.
+# Usage: ipc_endpoint_release [endpoint_id] [task_name] [lease_id]
+ipc_endpoint_release() {
+    local ep_id="${1:-${ACTIVE_ENDPOINT_ID:-slot_0}}"
+    local task_name="${2:-${ACTIVE_TASK_ID:-}}"
+    local lease_id="${3:-${ACTIVE_LEASE_ID:-}}"
+    local node_id="${SWARM_LEASE_NODE_ID:-${LODGE_NODE_NAME:-$(hostname -s 2>/dev/null || echo lodge-node)}}"
+    local _py
+    _py=$(_ipc_py)
+    local _web_url="${ACTIVE_ENDPOINT_LODGE_WEB_URL:-}"
+
+    if [ -n "$_web_url" ]; then
+        local -a _hargs=(
+            "$_py" "$LODGE_DIR/lib/ipc/swarm_lease_arbiter.py" http-release
+            --web-url "$_web_url"
+            --endpoint "$ep_id"
+            --node "$node_id"
+            --task "$task_name"
+            --lease-id "$lease_id"
+        )
+        [ -n "${ACTIVE_ENDPOINT_AUTH_SECRET_REF:-}" ] && _hargs+=(--token-ref "$ACTIVE_ENDPOINT_AUTH_SECRET_REF")
+        [ -n "${ACTIVE_ENDPOINT_TLS_CA:-}" ] && _hargs+=(--ca-file "$ACTIVE_ENDPOINT_TLS_CA")
+        [ -n "${ACTIVE_ENDPOINT_TLS_CERT:-}" ] && _hargs+=(--cert-file "$ACTIVE_ENDPOINT_TLS_CERT")
+        [ -n "${ACTIVE_ENDPOINT_TLS_KEY:-}" ] && _hargs+=(--key-file "$ACTIVE_ENDPOINT_TLS_KEY")
+        GEORGE_DIR="$GEORGE_DIR" "${_hargs[@]}" >/dev/null 2>&1 || true
+    else
+        GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/ipc/lease_manager.py" release \
+            --endpoint "$ep_id" --node "$node_id" --task "$task_name" --lease-id "$lease_id" >/dev/null 2>&1 || true
+    fi
+    ACTIVE_LEASE_ID=""
+    export ACTIVE_LEASE_ID
+    return 0
+}
+
+ipc_endpoint_status() {
+    local ep_id="${1:-}"
+    local _py
+    _py=$(_ipc_py)
+    if [ -n "$ep_id" ]; then
+        GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/ipc/lease_manager.py" status --endpoint "$ep_id"
+    else
+        GEORGE_DIR="$GEORGE_DIR" "$_py" "$LODGE_DIR/lib/ipc/lease_manager.py" status-all
+    fi
 }

@@ -46,6 +46,38 @@ _mqtt_bridge_parse_broker() {
     [ -z "$_MB_PORT" ] && _MB_PORT="1883"
 }
 
+# Build authenticated + TLS/mTLS mosquitto args via _mqtt_build_args
+_mqtt_bridge_build_args() {
+    local _cid="${1:-}"
+    local _prev_broker="${MQTT_BROKER:-}"
+    local _prev_port="${MQTT_PORT:-}"
+    local _prev_cid="${MQTT_CLIENT_ID:-}"
+    MQTT_BROKER="$_MB_HOST"
+    MQTT_PORT="$_MB_PORT"
+    [ -n "$_cid" ] && MQTT_CLIENT_ID="$_cid"
+    if declare -f _mqtt_build_args &>/dev/null; then
+        _mqtt_build_args
+        _MB_ARGS=("${_MQTT_ARGS[@]}")
+    else
+        _MB_ARGS=(-h "$_MB_HOST" -p "$_MB_PORT")
+        [ -n "$_cid" ] && _MB_ARGS+=(-i "$_cid")
+    fi
+    MQTT_BROKER="$_prev_broker"
+    MQTT_PORT="$_prev_port"
+    MQTT_CLIENT_ID="$_prev_cid"
+}
+
+# Topic prefix parameterized by cluster_id (no hardcoded node name)
+_mqtt_bridge_topic_prefix() {
+    if [ -n "${SWARM_TOPIC_PREFIX:-}" ]; then
+        printf '%s' "${SWARM_TOPIC_PREFIX%/}"
+    elif [ -n "${SWARM_CLUSTER_ID:-}" ]; then
+        printf 'lodge/swarm/%s' "$SWARM_CLUSTER_ID"
+    else
+        printf 'lodge/swarm/default'
+    fi
+}
+
 # Helper: sanitize node_id into a valid FIFO channel suffix
 _mqtt_bridge_chan_id() {
     local node_id="$1"
@@ -127,8 +159,11 @@ mqtt_fifo_master_bridge_start() {
         done
         trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM INT EXIT
 
+        local _tpref
+        _tpref=$(_mqtt_bridge_topic_prefix)
+
         # 1. Outbound Pump: drains frames from `node_<id>` FIFO (without auto-granting credit!)
-        #    and publishes them to `george/swarm/tasks/<node_id>`.
+        #    and publishes them to `${_tpref}/tasks/<node_id>`.
         #    Credit is ONLY granted back when the worker completes the task or sends CREDIT.
         (
             while ipc_channel_is_open "$out_chan"; do
@@ -136,28 +171,29 @@ mqtt_fifo_master_bridge_start() {
                 if frame=$(ipc_recv "$out_chan" 2 "" "" 0 2>/dev/null); then
                     [ -z "$frame" ] && continue
                     frame=$(_mqtt_bridge_hydrate_frame "$frame")
-                    mosquitto_pub -h "$_MB_HOST" -p "$_MB_PORT" \
-                        -t "george/swarm/tasks/${node_id}" \
+                    _mqtt_bridge_build_args "lodge-pub-${node_id}"
+                    mosquitto_pub "${_MB_ARGS[@]}" \
+                        -t "${_tpref}/tasks/${node_id}" \
                         -q 1 -m "$frame" 2>/dev/null || true
                 fi
             done
         ) &
         echo $! > "$pump_pid_file"
 
-        # 2. Inbound Subscriber: listens to `george/swarm/results/<node_id>`,
-        #    `george/swarm/ctrl/<node_id>`, and `george/swarm/nodes/<node_id>/status`.
+        # 2. Inbound Subscriber: listens to `${_tpref}/results/<node_id>`,
+        #    `${_tpref}/ctrl/<node_id>`, and `${_tpref}/nodes/<node_id>/status`.
         (
             while ipc_channel_is_open "$out_chan"; do
-                mosquitto_sub -h "$_MB_HOST" -p "$_MB_PORT" \
-                    -i "george-master-bridge-${node_id}" \
+                _mqtt_bridge_build_args "lodge-master-bridge-${node_id}"
+                mosquitto_sub "${_MB_ARGS[@]}" \
                     --keepalive 30 -v \
-                    -t "george/swarm/results/${node_id}" \
-                    -t "george/swarm/ctrl/${node_id}" \
-                    -t "george/swarm/nodes/${node_id}/status" 2>/dev/null | \
+                    -t "${_tpref}/results/${node_id}" \
+                    -t "${_tpref}/ctrl/${node_id}" \
+                    -t "${_tpref}/nodes/${node_id}/status" 2>/dev/null | \
                 while IFS=' ' read -r topic payload; do
                     [ -z "$topic" ] || [ -z "$payload" ] && continue
                     case "$topic" in
-                        "george/swarm/results/${node_id}")
+                        "${_tpref}/results/${node_id}")
                             # Write result frame to local `node_res_<id>` FIFO channel
                             local ftype fuuid fbody
                             ftype=$(printf '%s' "$payload" | jq -r '.type // "RESULT"' 2>/dev/null)
@@ -169,7 +205,7 @@ mqtt_fifo_master_bridge_start() {
                             # Replenish 1 credit on the outbound task channel now that the worker finished!
                             ipc_flow_grant "$out_chan" 1 >/dev/null 2>&1 || true
                             ;;
-                        "george/swarm/ctrl/${node_id}")
+                        "${_tpref}/ctrl/${node_id}")
                             local ctrl_cmd
                             ctrl_cmd=$(printf '%s' "$payload" | jq -r '.cmd // .command // empty' 2>/dev/null)
                             [ -z "$ctrl_cmd" ] && ctrl_cmd="$payload"
@@ -181,7 +217,7 @@ mqtt_fifo_master_bridge_start() {
                                 ABORT)   ipc_flow_send_ctrl "$out_chan" "ABORT" >/dev/null 2>&1 || true ;;
                             esac
                             ;;
-                        "george/swarm/nodes/${node_id}/status")
+                        "${_tpref}/nodes/${node_id}/status")
                             local st
                             st=$(printf '%s' "$payload" | jq -r '.status // empty' 2>/dev/null)
                             case "$st" in
@@ -298,15 +334,19 @@ mqtt_fifo_worker_bridge_start() {
     (
         trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM INT EXIT
 
-        # 1. Outbound Result Pump: reads from `worker_out` FIFO and publishes to `george/swarm/results/<node_id>`
+        local _tpref
+        _tpref=$(_mqtt_bridge_topic_prefix)
+
+        # 1. Outbound Result Pump: reads from `worker_out` FIFO and publishes to `${_tpref}/results/<node_id>`
         (
             while ipc_channel_is_open "worker_out"; do
                 local frame=""
                 if frame=$(ipc_recv "worker_out" 2 "" "" 1 2>/dev/null); then
                     [ -z "$frame" ] && continue
                     frame=$(_mqtt_bridge_hydrate_frame "$frame")
-                    mosquitto_pub -h "$_MB_HOST" -p "$_MB_PORT" \
-                        -t "george/swarm/results/${node_id}" \
+                    _mqtt_bridge_build_args "lodge-wpub-${node_id}"
+                    mosquitto_pub "${_MB_ARGS[@]}" \
+                        -t "${_tpref}/results/${node_id}" \
                         -q 1 -m "$frame" 2>/dev/null || true
                 fi
             done
@@ -327,20 +367,21 @@ mqtt_fifo_worker_bridge_start() {
                 # Announce ONLINE (retained) right after mosquitto_sub connects so any previous LWT is overwritten
                 (
                     sleep 0.5
-                    mosquitto_pub -h "$_MB_HOST" -p "$_MB_PORT" \
-                        -t "george/swarm/nodes/${node_id}/status" -r -q 1 \
+                    _mqtt_bridge_build_args "lodge-won-${node_id}"
+                    mosquitto_pub "${_MB_ARGS[@]}" \
+                        -t "${_tpref}/nodes/${node_id}/status" -r -q 1 \
                         -m "$online_payload" 2>/dev/null || true
                 ) &
 
-                # Subscribe with LWT so if SSH reverse tunnel drops, broker immediately publishes OFFLINE
-                mosquitto_sub -h "$_MB_HOST" -p "$_MB_PORT" \
-                    -i "george-worker-bridge-${node_id}" \
+                # Subscribe with LWT so if connection drops, broker immediately publishes OFFLINE
+                _mqtt_bridge_build_args "lodge-worker-bridge-${node_id}"
+                mosquitto_sub "${_MB_ARGS[@]}" \
                     --keepalive 15 \
-                    --will-topic "george/swarm/nodes/${node_id}/status" \
+                    --will-topic "${_tpref}/nodes/${node_id}/status" \
                     --will-payload "$lwt_payload" \
                     --will-qos 1 \
                     --will-retain \
-                    -t "george/swarm/tasks/${node_id}" 2>/dev/null | \
+                    -t "${_tpref}/tasks/${node_id}" 2>/dev/null | \
                 while IFS= read -r line; do
                     [ -z "$line" ] && continue
                     local ftype fuuid fbody
@@ -368,12 +409,15 @@ mqtt_fifo_worker_bridge_stop() {
     local broker="${2:-${MQTT_BROKER:-127.0.0.1:1883}}"
     [ -z "$node_id" ] && return 1
     _mqtt_bridge_parse_broker "$broker"
+    local _tpref
+    _tpref=$(_mqtt_bridge_topic_prefix)
 
     local offline_payload
     offline_payload=$(jq -nc --arg id "$node_id" --arg h "$(hostname)" \
         '{node_id:$id, status:"OFFLINE", reason:"graceful_stop", host:$h}')
-    mosquitto_pub -h "$_MB_HOST" -p "$_MB_PORT" \
-        -t "george/swarm/nodes/${node_id}/status" -r -q 1 \
+    _mqtt_bridge_build_args "lodge-woff-${node_id}"
+    mosquitto_pub "${_MB_ARGS[@]}" \
+        -t "${_tpref}/nodes/${node_id}/status" -r -q 1 \
         -m "$offline_payload" 2>/dev/null || true
 
     ipc_channel_close "worker_in" 2>/dev/null || true
@@ -393,7 +437,7 @@ mqtt_fifo_worker_bridge_stop() {
             rm -f "$pf" 2>/dev/null
         fi
     done
-    killall -TERM mosquitto_sub 2>/dev/null || true
+    # Scoped cleanup ONLY — never killall mosquitto_sub across unrelated swarm subscribers
 }
 
 # ── High-Level Request/Response Task Dispatch via FIFO-MQTT Bridge ───

@@ -302,13 +302,19 @@ it "trips circuit breaker after consecutive failures, quarantining defective tis
     # Simulate strikes one below the live ceiling so this heal run trips it.
     # Ceiling is read from the canonical limits knob PHYTOLOGY_MAX_STRIKES (see lib/core/limits.sh);
     # decoupled from ReAct tool repetition limits (CIRCUIT_BREAKER_MAX_REPEATS).
+    # phytology_heal resolves strikes from the canonical $GEORGE_DIR/state/.phytology_strikes
+    # (falling back to the legacy flat file ONLY when the canonical file is absent). Earlier
+    # heal tests in this suite create the canonical file, so we must seed THAT path or the
+    # legacy seed is silently ignored and the breaker never trips.
     max_strikes=""
     seed_strikes=""
     max_strikes=$(declare -f limits_get &>/dev/null && limits_get PHYTOLOGY_MAX_STRIKES 3 || echo 3)
     [ -n "$max_strikes" ] || max_strikes=3
     seed_strikes=$((max_strikes - 1))
     [ "$seed_strikes" -ge 1 ] || seed_strikes=1
-    echo "unhealable_$$.sh:${seed_strikes}:$(date +%s)" > "$GEORGE_DIR/.phytology_strikes"
+    mkdir -p "$GEORGE_DIR/state"
+    rm -f "$GEORGE_DIR/state/.phytology_strikes" "$GEORGE_DIR/.phytology_strikes" 2>/dev/null || true
+    echo "unhealable_$$.sh:${seed_strikes}:$(date +%s)" > "$GEORGE_DIR/state/.phytology_strikes"
 
     heal_out=$(phytology_heal)
     assert_contains "$heal_out" "HEAL_CIRCUIT_BREAKER"
@@ -327,6 +333,9 @@ it "trips circuit breaker after consecutive failures, quarantining defective tis
 
     # Clean up test artifacts
     rm -f "$GEORGE_DIR/alerts"/alert_phytology_unhealable_$$*.json "$GEORGE_DIR/quarantine"/unhealable_$$.sh.quarantine.* 2>/dev/null || true
+    # Remove only this test's strike entries so later test runs start from a clean slate
+    sed -i "/^unhealable_$$.sh:/d" "$GEORGE_DIR/state/.phytology_strikes" 2>/dev/null || true
+    rm -f "$GEORGE_DIR/.phytology_strikes" 2>/dev/null || true
 }
 
 describe "Phytology Cache Slash Commands"

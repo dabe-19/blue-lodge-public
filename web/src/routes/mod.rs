@@ -5,6 +5,7 @@ pub mod config;
 pub mod copilot;
 pub mod cron;
 pub mod desk;
+pub mod fabric;
 pub mod files;
 pub mod finance;
 pub mod fund;
@@ -96,6 +97,70 @@ pub fn create_router(state: Arc<AppState>, cors: CorsLayer) -> Router {
         .route("/api/swarm/status", get(nodes::get_swarm_status))
         .route("/api/endpoints", get(nodes::get_endpoints))
         .route("/api/endpoints/assign", post(nodes::assign_endpoint_objective))
+
+        // Multi-Endpoint Fabric v2, Experiment Lab, Sovereign Peer Swarm & Bounded-Peer FIFO Leases
+        .route("/api/endpoints/registry", get(fabric::get_registry).post(fabric::upsert_endpoint))
+        .route("/api/endpoints/registry/:id", delete(fabric::delete_endpoint))
+        .route("/api/endpoints/secret-refs", get(fabric::list_secret_refs))
+        .route("/api/endpoints/secret-ref", post(fabric::save_secret_ref))
+        .route("/api/endpoints/probe", post(fabric::probe_endpoint_v2))
+        .route("/api/endpoints/benchmark", post(fabric::benchmark_endpoint))
+        .route("/api/endpoints/pin", post(fabric::pin_endpoint))
+        .route("/api/endpoints/node-profile", post(fabric::set_node_profile))
+        .route("/api/endpoints/experiments", post(fabric::save_experiment))
+        .route("/api/endpoints/experiments/activate", post(fabric::activate_experiment))
+        .route("/api/endpoints/experiments/rollback", post(fabric::rollback_experiment))
+        .route("/api/swarm/fabric", get(fabric::get_swarm_fabric))
+        .route("/api/swarm/rings", get(fabric::get_swarm_rings))
+        .route("/api/swarm/ranks", get(fabric::get_swarm_ranks))
+        .route("/api/swarm/enroll", post(fabric::swarm_enroll_csr))
+        .route("/api/swarm/ca/status", get(fabric::get_swarm_ca_status))
+        .route("/api/swarm/ca/init", post(fabric::post_swarm_ca_init))
+        .route("/api/swarm/ca/revoke", post(fabric::post_swarm_ca_revoke))
+        .route("/api/swarm/daemon", post(fabric::post_swarm_daemon))
+        .route("/api/swarm/daemon/status", get(fabric::get_swarm_daemon_status))
+        .route("/api/swarm/sync-fleet", post(fabric::post_swarm_sync_fleet))
+        .route("/api/swarm/host", post(fabric::swarm_host))
+        .route("/api/swarm/invite", post(fabric::swarm_invite))
+        .route("/api/swarm/join", post(fabric::swarm_join))
+        .route("/api/swarm/recruit", post(fabric::swarm_recruit_receive))
+        .route("/api/swarm/recruits", get(fabric::get_swarm_recruits))
+        .route("/api/swarm/recruits/accept", post(fabric::swarm_recruit_accept))
+        .route("/api/swarm/recruits/deny", post(fabric::swarm_recruit_deny))
+        .route("/api/swarm/recruits/clear-cooldown", post(fabric::swarm_recruit_clear_cooldown))
+        .route("/api/swarm/standby", post(fabric::swarm_standby))
+        .route("/api/swarm/resume", post(fabric::swarm_resume))
+        .route("/api/swarm/leave", post(fabric::swarm_leave))
+        .route("/api/swarm/peer-trust", post(fabric::set_swarm_peer_trust))
+        .route("/api/swarm/ping", post(fabric::swarm_ping_peer))
+        .route("/api/swarm/chat", get(fabric::get_swarm_chat).post(fabric::post_swarm_chat))
+        .route(
+            "/api/swarm/dialogue/config",
+            get(fabric::get_swarm_dialogue_config).post(fabric::post_swarm_dialogue_config),
+        )
+        .route("/api/swarm/dialogue/threads", get(fabric::get_swarm_dialogue_threads))
+        .route(
+            "/api/swarm/dialogue/threads/:thread_id",
+            get(fabric::get_swarm_dialogue_thread_detail),
+        )
+        .route("/api/swarm/dialogue/send", post(fabric::post_swarm_dialogue_send))
+        .route("/api/swarm/dialogue/action", post(fabric::post_swarm_dialogue_action))
+        .route("/api/swarm/curiosity", get(fabric::get_swarm_curiosity))
+        .route("/api/swarm/curiosity/profile", post(fabric::post_swarm_curiosity_profile))
+        .route("/api/swarm/curiosity/seed", post(fabric::post_swarm_curiosity_seed))
+        .route("/api/swarm/curiosity/action", post(fabric::post_swarm_curiosity_action))
+        .route("/api/swarm/curiosity/pace", post(fabric::post_swarm_curiosity_pace))
+        .route("/api/swarm/proposals", get(fabric::get_swarm_proposals))
+        .route("/api/swarm/proposals/config", post(fabric::post_swarm_proposals_config))
+        .route("/api/swarm/proposals/action", post(fabric::post_swarm_proposals_action))
+        .route("/api/swarm/offload", get(fabric::get_swarm_offload))
+        .route("/api/swarm/offload/config", post(fabric::post_swarm_offload_config))
+        .route("/api/swarm/offload/enqueue", post(fabric::post_swarm_offload_enqueue))
+        .route("/api/ipc/leases", get(fabric::get_ipc_leases))
+        .route("/api/ipc/leases/acquire", post(fabric::acquire_ipc_lease))
+        .route("/api/ipc/leases/renew", post(fabric::renew_ipc_lease))
+        .route("/api/ipc/leases/release", post(fabric::release_ipc_lease))
+        .route("/api/ipc/leases/control", post(fabric::control_ipc_lease))
 
         // Game mode, remediation mode + operator model-pull staging (model management lives under /api/hub)
         .route("/api/system/gamemode", get(models::get_gamemode).post(models::toggle_gamemode))

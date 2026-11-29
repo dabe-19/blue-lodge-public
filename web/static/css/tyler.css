@@ -441,7 +441,7 @@ html[data-theme="parchment"] #pane-tyler {
 .tyler-radar-svg {
   width: 100%;
   height: auto;
-  min-height: 360px;
+  min-height: clamp(220px, 40dvh, 360px);
   display: block;
 }
 

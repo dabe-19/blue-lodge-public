@@ -1208,13 +1208,40 @@ def _last_completed_run_date(george_dir):
 
 
 def load_journal_memories(george_dir, red, budget):
-    """Sleep-Cycle 'dream' replay: harvest high-salience lessons from .george/journal & .george/memories."""
+    """Sleep-Cycle 'dream' replay: harvest high-salience lessons from journal.md + .george/memories."""
     out = []
+    # 1. Living journal.md at repo root (parent of .george) — vivid recent entries
+    lodge_root = os.path.dirname(os.path.abspath(george_dir))
+    jmd = os.path.join(lodge_root, "journal.md")
+    if os.path.isfile(jmd):
+        try:
+            jraw = open(jmd, encoding="utf-8", errors="ignore").read()
+            blocks = re.split(r"(?m)^(?=## [0-9]{4}-[0-9]{2}-[0-9]{2}\b)", jraw)
+            entries = [b.strip() for b in blocks if b.strip().startswith("## 20")]
+            for idx, entry in enumerate(reversed(entries[-40:])):
+                if len(entry) < 100:
+                    continue
+                first_line = entry.splitlines()[0].lstrip("# ").strip()
+                clean = red(entry[:3000])
+                prompt = [{"role": "user", "content": (
+                    f"Consolidate and recall the operational lessons and verified facts from journal entry: {first_line}"
+                )}]
+                chosen = {"role": "assistant", "content": clean, "reasoning_content": ""}
+                ep = {"meta": {"session_id": f"dream:journal:{idx}", "source": "journal", "outcome": "DREAM"}, "tools": []}
+                out.append(_sample("final-answer", ep, prompt, chosen, None, "dream+journal", budget))
+        except OSError:
+            pass
+
+    # 2. Structured memory dossiers (.george/journal/*.md & .george/memories/*.md)
+    noise_re = re.compile(r"^(user_profile_evaloperator_|you_are_george_|you_are_generating_)", re.I)
     for sub in ("journal", "memories"):
         d = os.path.join(george_dir, sub)
         if not os.path.isdir(d):
             continue
         for fp in sorted(glob.glob(os.path.join(d, "*.md")), key=os.path.getmtime, reverse=True)[:60]:
+            fname = os.path.basename(fp)
+            if noise_re.match(fname):
+                continue
             try:
                 raw = open(fp, encoding="utf-8", errors="ignore").read().strip()
             except OSError:
@@ -1222,7 +1249,6 @@ def load_journal_memories(george_dir, red, budget):
             if len(raw) < 80:
                 continue
             clean = red(raw[:3000])
-            fname = os.path.basename(fp)
             prompt = [{"role": "user", "content": (
                 f"Consolidate and recall the operational lessons and verified facts recorded in {sub}/{fname}."
             )}]
@@ -1327,6 +1353,7 @@ def build(args):
     schema_errors: list[str] = []
 
     pools, available = {}, {}
+    dream_attached = False
     for f in focus:
         fn = BUILDERS[f]
         raw = [] if args.curricula_only else (
@@ -1334,6 +1361,7 @@ def build(args):
             else fn(episodes, steps, vocab, rnd, args.max_context))
         if f == "final-answer" and dream_samples:
             raw = raw + dream_samples
+            dream_attached = True
         raw = raw + cur_pool.get(f, [])
         uniq, seen = [], set()
         for s in raw:
@@ -1355,6 +1383,26 @@ def build(args):
         rnd.shuffle(uniq)
         pools[f] = uniq
         available[f] = len(uniq)
+
+    # Sleep-Cycle guarantee: when --include-journal is set without 'final-answer' in --focus,
+    # add dream_samples as a dedicated 'dream-replay' pool so they are NEVER silently discarded.
+    if dream_samples and not dream_attached:
+        uniq_d, seen_d = [], set()
+        for s in dream_samples:
+            d = _digest(s)
+            if d in seen_d:
+                continue
+            seen_d.add(d)
+            if guard and guard.hits(next((m.get("content") or "" for m in reversed(s["prompt"])
+                                          if m.get("role") == "user"), "")):
+                contaminated += 1
+                continue
+            uniq_d.append(s)
+        rnd.shuffle(uniq_d)
+        if uniq_d:
+            pools["dream-replay"] = uniq_d
+            available["dream-replay"] = len(uniq_d)
+            focus = list(focus) + ["dream-replay"]
 
     # balanced round-robin draw across focuses (honoring optional --max-discord-frac cap)
     max_disc_frac = getattr(args, "max_discord_frac", 1.0)
@@ -1481,7 +1529,15 @@ def write_readme(out, m):
                   "to memorise. Run more tasks, widen --focus, or add --augment-llm to paraphrase.", ""]
     parts += ["## What each recipe teaches", ""]
     for f in m["focus"]:
-        r = RECIPES[f]
+        r = RECIPES.get(f)
+        if not r:
+            if f == "dream-replay":
+                r = {
+                    "title": "Sleep-cycle dream replay",
+                    "lesson": "Consolidates vivid journal entries and episodic memories into stable recall without forgetting prior preferences.",
+                }
+            else:
+                continue
         parts += [f"### {f} — {r['title']}", "", r["lesson"], ""]
     parts += ["## Provenance", "", "Every row in `samples_meta.jsonl` says where it came from:", "",
               "| provenance | meaning |", "|---|---|",

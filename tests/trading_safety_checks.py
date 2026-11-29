@@ -32,97 +32,61 @@ def check(name):
     return deco
 
 
-# ── 1. Cointegration reactor mode guard ───────────────────────────────────────
-@check("reactor_mode_fails_closed")
+# ── 1. Retired pre-Open-Cardano-Rails modules remain absent ─────────────────────
+@check("retired_legacy_traders_absent")
 def _():
-    from lib.tools import cardano_cointegration_reactor as r
-    saved_env = {k: os.environ.pop(k, None) for k in ("CARDANO_COINT_MODE", "CARDANO_MODE")}
-    saved_conf = r.CONF_FILE
-    out = {}
-    try:
-        with tempfile.TemporaryDirectory() as d:
-            r.CONF_FILE = Path(d) / "missing.conf"
-            out["no_conf"] = r.get_operating_mode()
-            r.CONF_FILE.write_text("garbage\n")
-            out["bad_conf"] = r.get_operating_mode()
-            r.CONF_FILE.write_text("auto\n")
-            out["conf_auto"] = r.get_operating_mode()
-            os.environ["CARDANO_COINT_MODE"] = "live-please"
-            out["bad_env"] = r.get_operating_mode()
-            os.environ["CARDANO_COINT_MODE"] = "DRY_RUN"
-            out["env_dry"] = r.get_operating_mode()
-            os.environ["CARDANO_COINT_MODE"] = "AUTO"
-            out["env_auto"] = r.get_operating_mode()
-    finally:
-        r.CONF_FILE = saved_conf
-        os.environ.pop("CARDANO_COINT_MODE", None)
-        for k, v in saved_env.items():
-            if v is not None:
-                os.environ[k] = v
-    expected = {"no_conf": "MANUAL", "bad_conf": "MANUAL", "conf_auto": "AUTO",
-                "bad_env": "MANUAL", "env_dry": "MANUAL", "env_auto": "AUTO"}
-    return out == expected, str(out)
+    retired = [
+        "lib/tools/cardano_cointegration_reactor.py",
+        "lib/tools/cardano_market_maker.py",
+        "lib/tools/cardano_arbitrage_searcher.py",
+        "lib/tools/cardano_arbitrage_graph.sh",
+    ]
+    present = [p for p in retired if (REPO / p).exists()]
+    return not present, f"unexpectedly present: {present}" if present else "all retired modules absent"
 
 
-# ── 2. Market maker guards ────────────────────────────────────────────────────
-@check("single_leg_check_fails_closed_on_db_error")
+# ── 2. Open Cardano Rails fail-closed policy & watcher guards ─────────────────
+@check("policy_corrupt_file_fails_closed")
 def _():
-    import lib.tools.cardano_maker_db as db
-    from lib.tools import cardano_market_maker as mm
-    orig = db.get_db_connection
-
-    def boom(*a, **k):
-        raise RuntimeError("ledger unreadable")
-    db.get_db_connection = boom
-    try:
-        res = mm.check_single_leg_inventory("SNEK")
-    finally:
-        db.get_db_connection = orig
-    return res is True, f"returned {res}"
+    from lib.tools.trading import policy as tp
+    with tempfile.TemporaryDirectory() as d:
+        bad_pol = Path(d) / "trading_policy.json"
+        bad_pol.write_text("{corrupt json", encoding="utf-8")
+        p = tp.load_policy(bad_pol)
+        live = bool((p.get("execution") or {}).get("live"))
+    return live is False, f"execution.live={live}"
 
 
-@check("trend_velocity_pauses_without_data")
+@check("watcher_wallet_unavailable_fails_closed")
 def _():
-    from lib.tools import cardano_market_maker as mm
-    res = mm.fetch_asset_trend_velocity("SNEK", 0.0035, vol_data_all={})
-    return res["slide_action"] == "HARD_PAUSE", f"{res['slide_action']} / {res['regime']}"
-
-
-@check("corridors_never_viable_when_vol_unavailable")
-def _():
-    from lib.tools import cardano_market_maker as mm
-    saved = (mm.fetch_live_spot_prices, mm.get_all_asset_volatilities, mm.check_single_leg_inventory)
-    mm.fetch_live_spot_prices = lambda *a, **k: {"SNEK": 0.0035, "NIGHT": 0.19, "MIN": 0.05}
-
-    def vol_down(*a, **k):
-        raise RuntimeError("volatility engine offline")
-    mm.get_all_asset_volatilities = vol_down
-    mm.check_single_leg_inventory = lambda asset: False
-    try:
-        opps = mm.evaluate_maker_corridors(300.0, capital_override=300.0)
-    finally:
-        mm.fetch_live_spot_prices, mm.get_all_asset_volatilities, mm.check_single_leg_inventory = saved
-    viable = [o.asset for o in opps if o.is_profitable]
-    statuses = sorted({o.status for o in opps})
-    return (len(opps) == 3 and not viable), f"viable={viable} statuses={statuses}"
-
-
-@check("corridors_block_when_ou_verdict_missing")
-def _():
-    from lib.tools import cardano_market_maker as mm
-    saved = (mm.fetch_live_spot_prices, mm.get_all_asset_volatilities, mm.check_single_leg_inventory)
-    mm.fetch_live_spot_prices = lambda *a, **k: {"SNEK": 0.0035}
-    # Live vol + momentum present, but NO ornstein_uhlenbeck block -> must not be viable.
-    prof = {"status": "live", "velocity_4h_pct": 0.1,
-            "dispersion_pct": {"30m": 2.0, "1h": 3.0, "2h": 4.0, "4h": 6.0, "8h": 8.0, "24h": 12.0}}
-    mm.get_all_asset_volatilities = lambda *a, **k: {"assets": {"SNEK": prof}}
-    mm.check_single_leg_inventory = lambda asset: False
-    try:
-        opps = mm.evaluate_maker_corridors(300.0, capital_override=300.0)
-    finally:
-        mm.fetch_live_spot_prices, mm.get_all_asset_volatilities, mm.check_single_leg_inventory = saved
-    o = opps[0]
-    return (not o.is_profitable), f"is_profitable={o.is_profitable} status={o.status}"
+    from lib.tools.trading import watcher, plans
+    with tempfile.TemporaryDirectory() as d:
+        orig_env = {k: os.environ.get(k) for k in ("GEORGE_DIR", "TRADING_DB_PATH", "ESCALATIONS_DB_PATH", "MARKET_DB_PATH")}
+        orig_ctx = plans._context
+        os.environ["GEORGE_DIR"] = d
+        os.environ["TRADING_DB_PATH"] = str(Path(d) / "t.db")
+        os.environ["ESCALATIONS_DB_PATH"] = str(Path(d) / "e.db")
+        os.environ["MARKET_DB_PATH"] = str(Path(d) / "m.db")
+        plans._context = lambda pol, assets, check_chain=True: (
+            {"wallet_ada": None, "equity_ada": None, "positions": {}, "warnings": ["wallet missing"]},
+            {},
+        )
+        try:
+            res = watcher.tick(dry_run=True)
+        finally:
+            plans._context = orig_ctx
+            for k, v in orig_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    ok = (
+        res.get("portfolio") == "unavailable"
+        and res.get("equity", {}).get("equity_ada") is None
+        and res.get("auto", {}).get("status") == "skipped"
+        and bool(res.get("portfolio_warnings"))
+    )
+    return ok, f"portfolio={res.get('portfolio')} equity={res.get('equity', {}).get('equity_ada')} auto={res.get('auto')}"
 
 
 # ── 3. Market dimensions ──────────────────────────────────────────────────────
@@ -180,8 +144,7 @@ def _():
 def _():
     from lib.tools.quant import tokens as t, market_data as md
     from lib.tools.cardano_dex_swapper import TOKEN_METADATA
-    from lib.tools.cardano_market_maker import TARGET_ASSETS
-    from lib.tools.cardano_arbitrage_searcher import TARGET_ASSETS as ARB
+    from lib.tools.trading import policy as tp
     real_min = "29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c64d494e"
     bad = []
     if t.unit("MIN") != real_min:
@@ -191,16 +154,11 @@ def _():
             bad.append(f"market_data {s}")
         if TOKEN_METADATA[s]["unit"] != t.unit(s):
             bad.append(f"swapper {s}")
-    for s, cfg in TARGET_ASSETS.items():
-        if cfg["unit"] != t.unit(s):
-            bad.append(f"maker {s}")
-    for s, cfg in ARB.items():
-        if cfg["policy_id"] + cfg["asset_name_hex"] != t.unit(s):
-            bad.append(f"arb {s}")
-    graph = (REPO / "lib/tools/cardano_arbitrage_graph.sh").read_text()
-    if "29d222ce763455e3d7a09a665ce554f00ac89d2c99a52f4dda8b3350" in graph:
-        bad.append("arbitrage_graph.sh stale MIN")
-    return not bad, ",".join(bad) or "all modules agree"
+    pol = tp.load_policy()
+    for s in (pol.get("assets") or {}):
+        if s.upper() != "ADA" and s.upper() not in md.KNOWN_ASSETS:
+            bad.append(f"policy unknown asset {s}")
+    return not bad, ",".join(bad) or "all active Open Cardano Rails modules agree"
 
 
 if __name__ == "__main__":

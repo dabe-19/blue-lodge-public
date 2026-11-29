@@ -3,9 +3,10 @@
 # Supports LPDDR5+ phones (Termux/PRoot), ARM64 SBCs (Jetson/Pi5/OrangePi/RK3588), and thin edge nodes.
 #
 # Operating modes (interactive prompt or non-interactive via MOBILE_MODE):
-#   local — Standalone Model Hub + stock llama-server (e.g. Gemma-4 E2B/E4B, Qwen 3.5/3.8 2B-9B, Nemotron-Nano 4B)
-#   swarm — Thin swarm node pointing at a remote inference-only endpoint node (LAN/Tailscale) + optional MQTT mesh
-#   cloud — Zero-GPU free-tier cloud API node via lib/core/providers.sh with auto-paced rate limits & backoff
+#   hybrid — Hybrid Edge Node (local E2B/E4B for quick_chat/triage + remote/cloud powerhouse for heavy tasks)
+#   local  — Standalone Model Hub + stock llama-server (runs E2B/E4B/small GGUFs locally)
+#   swarm  — Thin Client node pointing at a remote LAN/Tailscale inference endpoint + optional MQTT mesh
+#   cloud  — Thin Client zero-GPU free-tier cloud API node via OpenAI-compat endpoint / providers.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -72,21 +73,34 @@ if [ -z "$MODE" ]; then
     if [ "$INTERACTIVE" -eq 1 ]; then
         echo ""
         echo "  Select Mobile / SBC Edge operating mode:"
-        echo "    1) local — Standalone Model Hub + llama-server (runs E2B/E4B/small GGUFs locally)"
-        echo "    2) swarm — Swarm / Thin Edge Node (routes inference to a remote LAN/Tailscale inference node)"
-        echo "    3) cloud — Zero-GPU Free-Tier Cloud Fallback (Google AI Studio / Groq / OpenRouter via providers.sh)"
-        printf "  Choice [1/2/3] (default: %s): " "$([ "$RAM_GB" -ge 6 ] && echo 1 || echo 2)"
+        echo "    1) hybrid — Hybrid Edge (local small E2B/E4B + remote/cloud powerhouse escalation)"
+        echo "    2) local  — Standalone Model Hub + llama-server (runs E2B/E4B/small GGUFs locally)"
+        echo "    3) swarm  — Thin Client (zero-GPU, routes all inference to a remote LAN/Tailscale node)"
+        echo "    4) cloud  — Thin Client Cloud (zero-GPU free-tier cloud API via OpenAI-compat/providers.sh)"
+        printf "  Choice [1/2/3/4] (default: %s): " "$([ "$RAM_GB" -ge 6 ] && echo 1 || echo 3)"
         read -r choice
         case "${choice:-}" in
-            2|swarm) MODE="swarm" ;;
-            3|cloud) MODE="cloud" ;;
-            1|local) MODE="local" ;;
-            "") MODE="$( [ "$RAM_GB" -ge 6 ] && echo "local" || echo "swarm" )" ;;
-            *) MODE="local" ;;
+            1|hybrid) MODE="hybrid" ;;
+            2|local)  MODE="local" ;;
+            3|swarm)  MODE="swarm" ;;
+            4|cloud)  MODE="cloud" ;;
+            "") MODE="$( [ "$RAM_GB" -ge 6 ] && echo "hybrid" || echo "swarm" )" ;;
+            *) MODE="hybrid" ;;
         esac
     else
-        MODE="$( [ "$RAM_GB" -ge 6 ] && echo "local" || echo "swarm" )"
+        MODE="$( [ "$RAM_GB" -ge 6 ] && echo "hybrid" || echo "swarm" )"
     fi
+fi
+
+# Map mode to 4-class LODGE_COMPUTE_CLASS (explicit MOBILE_COMPUTE_CLASS overrides)
+COMPUTE_CLASS="${MOBILE_COMPUTE_CLASS:-}"
+if [ -z "$COMPUTE_CLASS" ]; then
+    case "$MODE" in
+        hybrid) COMPUTE_CLASS="hybrid_edge" ;;
+        local)  COMPUTE_CLASS="full_compute" ;;
+        swarm|cloud) COMPUTE_CLASS="thin_client" ;;
+        *) COMPUTE_CLASS="hybrid_edge" ;;
+    esac
 fi
 
 # 1. Setup Model Hub directory layout (needed for local GGUFs & SVD-32 adapters, harmless in swarm/cloud)
@@ -94,22 +108,25 @@ if [ "${MOBILE_SKIP_MODEL_DIR_SETUP:-0}" != "1" ]; then
     setup_model_directory "${CUSTOM_MODELS_DIR:-}" "$LODGE_DIR"
 fi
 
-CONF_FILE="$GEORGE_DIR/lodge.conf"
-mkdir -p "$GEORGE_DIR/models/profiles" "$GEORGE_DIR/swarm"
+CONF_FILE="$GEORGE_DIR/configs/lodge.conf"
+[ ! -f "$CONF_FILE" ] && [ -f "$GEORGE_DIR/lodge.conf" ] && CONF_FILE="$GEORGE_DIR/lodge.conf"
+mkdir -p "$(dirname "$CONF_FILE")" "$GEORGE_DIR/models/profiles" "$GEORGE_DIR/swarm"
 
 SWARM_URL="${SWARM_INFERENCE_URL:-}"
 SWARM_BROKER="${MQTT_BROKER:-}"
 NODE_ID="${SWARM_NODE_ID:-$(hostname -s 2>/dev/null || echo "edge-node")}"
 FALLBACK_PROV="${MOBILE_FALLBACK_PROVIDER:-}"
+LOCAL_EDGE_URL="${MOBILE_LOCAL_URL:-http://127.0.0.1:8080}"
+LOCAL_EDGE_MODEL="${MOBILE_LOCAL_MODEL:-gemma-4-e2b-it}"
 
-if [ "$MODE" = "swarm" ] || [ -n "$SWARM_URL" ]; then
+if [ "$MODE" = "swarm" ] || [ "$MODE" = "hybrid" ] || [ -n "$SWARM_URL" ]; then
     if [ -z "$SWARM_URL" ] && [ "$INTERACTIVE" -eq 1 ]; then
-        printf "  Remote Swarm Inference Endpoint URL (e.g. http://hiram:8080): "
+        printf "  Upstream Powerhouse / Swarm Endpoint URL (e.g. http://100.x.y.z:8080, Enter to skip): "
         read -r SWARM_URL
     fi
-    SWARM_URL="${SWARM_URL:-http://127.0.0.1:8080}"
+    [ "$MODE" = "swarm" ] && SWARM_URL="${SWARM_URL:-http://127.0.0.1:8080}"
     if [ -z "$SWARM_BROKER" ] && [ "$INTERACTIVE" -eq 1 ]; then
-        printf "  Optional Swarm MQTT Broker (e.g. hiram:1883, Enter to skip): "
+        printf "  Optional Swarm MQTT Broker (e.g. broker.local:1883, Enter to skip): "
         read -r SWARM_BROKER
     fi
 fi
@@ -122,15 +139,31 @@ if [ "$MODE" = "cloud" ] || [ -n "$FALLBACK_PROV" ]; then
     FALLBACK_PROV="${FALLBACK_PROV:-google}"
 fi
 
-# 2. Write Model Hub-native configuration to .george/lodge.conf (no Ollama Modelfiles)
+# 2. Write Model Hub-native configuration to lodge.conf (4-class hierarchy)
 _upsert_conf "$CONF_FILE" "PROFILE_NAME" "\"mobile_edge_node\""
 _upsert_conf "$CONF_FILE" "EDGE_TIER" "\"$REC_TIER\""
 _upsert_conf "$CONF_FILE" "MOBILE_INFERENCE_MODE" "\"$MODE\""
+_upsert_conf "$CONF_FILE" "LODGE_COMPUTE_CLASS" "\"$COMPUTE_CLASS\""
+_upsert_conf "$CONF_FILE" "LODGE_NODE_NAME" "\"$NODE_ID\""
 _upsert_conf "$CONF_FILE" "INFERENCE_BACKEND" "\"llamacpp\""
 _upsert_conf "$CONF_FILE" "SWARM_ROLE" "\"mobile_edge\""
 _upsert_conf "$CONF_FILE" "SWARM_NODE_ID" "\"$NODE_ID\""
 _upsert_conf "$CONF_FILE" "LOW_MEMORY_MODE" "1"
 _upsert_conf "$CONF_FILE" "AUTONOMIC_ENABLED" "0"
+
+# Register endpoints cleanly in .george/endpoints.json v2 (auto-syncs endpoints.conf)
+_EP_PY=""
+if [ -x "$LODGE_DIR/.venv/bin/python" ]; then
+    _EP_PY="$LODGE_DIR/.venv/bin/python"
+elif command -v python3 &>/dev/null; then
+    _EP_PY="python3"
+fi
+_EP_STORE="$LODGE_DIR/lib/core/endpoints_store.py"
+
+if [ -n "$_EP_PY" ] && [ -f "$_EP_STORE" ]; then
+    _np_json=$(printf '{"node_id":"%s","compute_class":"%s"}' "$NODE_ID" "$COMPUTE_CLASS")
+    GEORGE_DIR="$GEORGE_DIR" "$_EP_PY" "$_EP_STORE" node-profile --json "$_np_json" >/dev/null 2>&1 || true
+fi
 
 if [ "$MODE" = "swarm" ]; then
     _upsert_conf "$CONF_FILE" "LLAMA_CPP_URL" "\"$SWARM_URL\""
@@ -138,15 +171,30 @@ if [ "$MODE" = "swarm" ]; then
     _upsert_conf "$CONF_FILE" "REMOTE_SENTINEL_LLM_URL" "\"$SWARM_URL\""
     [ -n "$SWARM_BROKER" ] && _upsert_conf "$CONF_FILE" "MQTT_BROKER" "\"$SWARM_BROKER\""
 
-    # Register remote inference endpoint in .george/endpoints.conf for instant /endpoint switching
-    EP_FILE="$GEORGE_DIR/endpoints.conf"
-    touch "$EP_FILE"
-    if ! grep -q "^swarm_inference|" "$EP_FILE" 2>/dev/null; then
-        printf 'swarm_inference|%s|llamacpp|Swarm Inference-Only Node (%s)\n' "$SWARM_URL" "$NODE_ID" >> "$EP_FILE"
+    if [ -n "$_EP_PY" ] && [ -f "$_EP_STORE" ]; then
+        _swarm_ep_json=$(printf '{"id":"swarm-primary","label":"Swarm Powerhouse (%s)","kind":"standalone_shared","tier_hint":1,"enabled":true,"url":"%s","provider":"openai-compatible","share_with_swarm":false}' "$NODE_ID" "$SWARM_URL")
+        GEORGE_DIR="$GEORGE_DIR" "$_EP_PY" "$_EP_STORE" upsert --json "$_swarm_ep_json" >/dev/null 2>&1 || true
     fi
-    ok "Registered Swarm inference endpoint: ${CYAN}${SWARM_URL}${RESET} in ${EP_FILE}"
+    ok "Registered thin_client Swarm inference endpoint: ${CYAN}${SWARM_URL}${RESET}"
+elif [ "$MODE" = "hybrid" ]; then
+    _upsert_conf "$CONF_FILE" "LLAMA_CPP_URL" "\"$LOCAL_EDGE_URL\""
+    [ -n "$SWARM_URL" ] && _upsert_conf "$CONF_FILE" "SWARM_INFERENCE_URL" "\"$SWARM_URL\""
+    [ -n "$SWARM_BROKER" ] && _upsert_conf "$CONF_FILE" "MQTT_BROKER" "\"$SWARM_BROKER\""
+
+    if [ -n "$_EP_PY" ] && [ -f "$_EP_STORE" ]; then
+        _local_ep_json=$(printf '{"id":"edge-local","label":"Local Edge (%s)","kind":"local_managed","tier_hint":0,"enabled":true,"url":"%s","model":"%s","context_window":%s,"provider":"llama.cpp","share_with_swarm":false}' "$REC_TIER" "$LOCAL_EDGE_URL" "$LOCAL_EDGE_MODEL" "$REC_CTX")
+        GEORGE_DIR="$GEORGE_DIR" "$_EP_PY" "$_EP_STORE" upsert --json "$_local_ep_json" >/dev/null 2>&1 || true
+        _hd_args=(--local "edge-local")
+        if [ -n "$SWARM_URL" ]; then
+            _up_json=$(printf '{"id":"swarm-primary","label":"Upstream Powerhouse","kind":"standalone_shared","tier_hint":1,"enabled":true,"url":"%s","provider":"openai-compatible","share_with_swarm":false}' "$SWARM_URL")
+            GEORGE_DIR="$GEORGE_DIR" "$_EP_PY" "$_EP_STORE" upsert --json "$_up_json" >/dev/null 2>&1 || true
+            _hd_args+=(--remote "swarm-primary")
+        fi
+        GEORGE_DIR="$GEORGE_DIR" "$_EP_PY" "$_EP_STORE" hybrid-defaults "${_hd_args[@]}" >/dev/null 2>&1 || true
+    fi
+    ok "Configured hybrid_edge split-tier routing: local=${CYAN}${LOCAL_EDGE_URL}${RESET} + upstream=${CYAN}${SWARM_URL:-offline-only}${RESET}"
 else
-    _upsert_conf "$CONF_FILE" "LLAMA_CPP_URL" "\"http://127.0.0.1:8080\""
+    _upsert_conf "$CONF_FILE" "LLAMA_CPP_URL" "\"$LOCAL_EDGE_URL\""
     if [ -n "$SWARM_URL" ]; then
         _upsert_conf "$CONF_FILE" "SWARM_INFERENCE_URL" "\"$SWARM_URL\""
     fi
@@ -200,10 +248,23 @@ EOF
     ok "Created starter Model Hub profile: ${STARTER_PROFILE}"
 fi
 
+# 4. Auto-seed .george/ecotype_manifest.json so Termux/mobile nodes mask unavailable
+# workstation-only tool families (crypto/tyler/sdr/cast/docker/train) while keeping
+# all 7 swarm_* tools and universal core tools mounted.
+if [ -n "$_EP_PY" ] && [ -f "$LODGE_DIR/lib/core/ecotype_probe.py" ]; then
+    LODGE_DIR="$LODGE_DIR" GEORGE_DIR="$GEORGE_DIR" "$_EP_PY" "$LODGE_DIR/lib/core/ecotype_probe.py" auto-seed >/dev/null 2>&1 \
+        && ok "Auto-seeded capability manifest: ${GEORGE_DIR}/ecotype_manifest.json" || true
+fi
+
 ok "Configured ${CONF_FILE} (mode=${MODE}, tier=${REC_TIER})"
 echo ""
 echo -e "${BOLD}Next Steps:${RESET}"
 case "$MODE" in
+    hybrid)
+        echo "  1. Local fast tasks (quick_chat/triage/evaluator) route to edge-local (${LOCAL_EDGE_URL})."
+        echo "  2. Heavy tasks (interactive/advisor/coding/vision) escalate to swarm-primary (${SWARM_URL:-configure via /endpoints add})."
+        echo "  3. If offline, heavy tasks automatically fall back to your local E2B/E4B edge model!"
+        ;;
     local)
         echo "  1. Browse & install a model for your RAM tier (${REC_MODELS}):"
         echo "       ./lodge   ->  /models search gemma-4-e4b   (or qwen3.5, nemotron)"

@@ -48,10 +48,23 @@ def _read_policy() -> dict:
     return {}
 
 
+def _resolve_hf_backup_repo(explicit: str = "") -> str:
+    if explicit:
+        return explicit.strip()
+    policy = _read_policy()
+    if policy.get("hf_backup_repo"):
+        return str(policy["hf_backup_repo"]).strip()
+    env_v = os.environ.get("HF_BACKUP_REPO", "").strip()
+    if env_v:
+        return env_v
+    key_v, _ = cc._read_key_from_files(("HF_BACKUP_REPO",))
+    return (key_v or "").strip()
+
+
 def backup_status() -> dict:
     prereqs = cc.get_prerequisites()
     policy = _read_policy()
-    hf_repo = policy.get("hf_backup_repo") or os.environ.get("HF_BACKUP_REPO") or ""
+    hf_repo = _resolve_hf_backup_repo()
     drive_folder = policy.get("drive_backup_folder") or os.environ.get("DRIVE_BACKUP_FOLDER") or "BlueLodge/models/adapters"
 
     hf_lib = False
@@ -91,27 +104,60 @@ def upload_to_hf(local_path: Path, repo_id: str, path_in_repo: str,
     token, _ = cc._read_key_from_files(("HF_TOKEN", "HUGGINGFACE_TOKEN", "HUGGING_FACE_HUB_TOKEN"))
     if not token:
         return {"status": "error", "target": "hf", "message": "HF_TOKEN not configured in .george/keys.conf"}
+    repo_id = _resolve_hf_backup_repo(repo_id)
     if not repo_id:
-        return {"status": "error", "target": "hf", "message": "HF backup repo not configured (set hf_backup_repo in Forge policy)"}
+        return {"status": "error", "target": "hf", "message": "HF backup repo not configured (set HF_BACKUP_REPO in Specs -> Intent Trays or Forge policy)"}
     try:
         from huggingface_hub import HfApi
     except ImportError:
         return {"status": "error", "target": "hf", "message": "huggingface_hub not installed (uv pip install huggingface-hub)"}
 
     api = HfApi(token=token)
-    api.create_repo(repo_id=repo_id, repo_type="model", private=private, exist_ok=True)
+    is_bucket = repo_id.startswith("hf://buckets/") or repo_id.startswith("buckets/")
+    clean_id = re.sub(r"^(?:hf://)?buckets/", "", repo_id).strip("/")
+    if not is_bucket and hasattr(api, "batch_bucket_files"):
+        try:
+            req = urllib.request.Request(
+                f"https://huggingface.co/api/buckets/{clean_id}",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                if resp.status == 200:
+                    is_bucket = True
+        except Exception:
+            pass
+
+    if is_bucket:
+        if not hasattr(api, "batch_bucket_files"):
+            return {
+                "status": "error",
+                "target": "hf",
+                "message": "HF Storage Bucket detected, but installed huggingface_hub lacks bucket API (upgrade to huggingface-hub>=1.5 or use a Model repo).",
+            }
+        api.batch_bucket_files(clean_id, add=[(str(local_path), path_in_repo.lstrip("/"))])
+        return {
+            "status": "ok",
+            "target": "hf",
+            "repo_type": "bucket",
+            "private": private,
+            "uri": f"hf://buckets/{clean_id}/{path_in_repo.lstrip('/')}",
+            "at": dt.datetime.now().isoformat(timespec="seconds"),
+        }
+
+    api.create_repo(repo_id=clean_id, repo_type="model", private=private, exist_ok=True)
     api.upload_file(
         path_or_fileobj=str(local_path),
         path_in_repo=path_in_repo,
-        repo_id=repo_id,
+        repo_id=clean_id,
         repo_type="model",
         commit_message=commit_message or f"chore(backup): archive {local_path.name}",
     )
     return {
         "status": "ok",
         "target": "hf",
+        "repo_type": "model",
         "private": private,
-        "uri": f"https://huggingface.co/{repo_id}/blob/main/{path_in_repo}",
+        "uri": f"https://huggingface.co/{clean_id}/blob/main/{path_in_repo}",
         "at": dt.datetime.now().isoformat(timespec="seconds"),
     }
 
@@ -725,7 +771,8 @@ def pull_hf_adapter(hf_repo: str, model_slug: str | None = None, role: str = "co
     if activate:
         if active_link.is_symlink() or active_link.exists():
             active_link.unlink()
-        active_link.symlink_to(final_target)
+        # Use a relative symlink so it resolves identically on host (~/models) and inside Docker (/models)
+        active_link.symlink_to(os.path.relpath(final_target, active_link.parent))
 
     lineage_p = role_dir / "lineage.json"
     lin = {}

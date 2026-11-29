@@ -1578,6 +1578,27 @@ _web_search_caller() {
     fi
 }
 
+web_search_batch() {
+    local queries_json="$1" count="${2:-5}" category="${3:-general}" engines="${4:-}" time_range="${5:-}"
+    [ -z "$queries_json" ] && { ui_err "Usage: web_search_batch <queries_json> [count] [category] [engines] [time_range]"; return 1; }
+    [[ "$count" =~ ^[0-9]{1,2}$ ]] || count=5
+    local py_bin="python3"
+    [ -x "$LODGE_DIR/.venv/bin/python" ] && py_bin="$LODGE_DIR/.venv/bin/python"
+    if [ ! -f "$LODGE_DIR/lib/tools/search_router.py" ]; then
+        local _first_q
+        _first_q=$(printf '%s' "$queries_json" | jq -r '.[0] // empty' 2>/dev/null || true)
+        [ -n "$_first_q" ] && web_search "$_first_q" "$count" "$category" "$engines" "$time_range"
+        return $?
+    fi
+    local cmd=("$py_bin" "$LODGE_DIR/lib/tools/search_router.py" batch
+               --queries-json "$queries_json" --category "$category"
+               --max-results "$count" --caller "$(_web_search_caller)" --format text)
+    [ -n "$engines" ] && cmd+=(--engines "$engines")
+    [ -n "$time_range" ] && cmd+=(--time-range "$time_range")
+    [ "${SEARCH_NO_CACHE:-0}" = "1" ] && cmd+=(--no-cache)
+    LODGE_DIR="$LODGE_DIR" GEORGE_DIR="${GEORGE_DIR:-$LODGE_DIR/.george}" "${cmd[@]}" 2>/dev/null
+}
+
 web_search() {
     local query="$1" count="${2:-5}" category="${3:-general}" engines="${4:-}" time_range="${5:-}"
     query="${query#\"}"; query="${query%\"}"; query="${query#\'}"; query="${query%\'}"

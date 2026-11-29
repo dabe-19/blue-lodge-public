@@ -1074,6 +1074,313 @@ pub async fn get_tasks(State(state): State<Arc<AppState>>) -> impl IntoResponse 
         "reactions_total": eb_reactions_total,
     }));
 
+    // 4b2. Sovereign Dual-Ring Swarm Mesh & Hierarchical Ring Task Monitor
+    let swarm_dir = state.george_dir.join("swarm");
+    let sw_pid_file = swarm_dir.join("daemon.pid");
+    let sw_pid = read_pid_from_file(&sw_pid_file);
+    let sw_alive = sw_pid.map_or(false, is_pid_alive);
+    let sw_state_val: serde_json::Value = fs::read_to_string(swarm_dir.join("state.json"))
+        .await
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    let sw_peers_val: serde_json::Value = fs::read_to_string(swarm_dir.join("peers.json"))
+        .await
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    let sw_clock_val: serde_json::Value = fs::read_to_string(swarm_dir.join("clock.json"))
+        .await
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    let sw_ca_active = state.george_dir.join("certs/swarm/ca/ca.crt").is_file();
+
+    let self_node = sw_state_val
+        .get("node_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("lodge-node")
+        .to_string();
+    let self_fp = sw_state_val
+        .get("node_addr_fp")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let sw_role = sw_state_val
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("solo")
+        .to_string();
+    let own_ring_obj = sw_state_val.get("own_ring").cloned().unwrap_or_else(|| json!({}));
+    let own_ring_id = own_ring_obj.get("ring_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let own_ring_slug = own_ring_obj
+        .get("slug")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| sw_state_val.get("cluster_id").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string();
+    let own_ring_broker = own_ring_obj
+        .get("broker_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| sw_state_val.get("broker").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string();
+    let own_ring_tls = own_ring_obj
+        .get("tls_mode")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| sw_state_val.get("tls_mode").and_then(|v| v.as_str()))
+        .unwrap_or("none")
+        .to_string();
+    let memberships_arr = sw_state_val
+        .get("memberships")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let memberships_max = sw_state_val
+        .get("memberships_max")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8);
+
+    // Aggregate active leases & waiters across all local inference_slots/ep_*/state.json
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut swarm_tasks: Vec<serde_json::Value> = Vec::new();
+    let mut tasks_by_node: std::collections::HashMap<String, Vec<serde_json::Value>> =
+        std::collections::HashMap::new();
+    let slots_dir = state.george_dir.join("ipc").join("inference_slots");
+    if let Ok(mut rd) = fs::read_dir(&slots_dir).await {
+        while let Ok(Some(ent)) = rd.next_entry().await {
+            let sf = ent.path().join("state.json");
+            let Ok(txt) = fs::read_to_string(&sf).await else { continue; };
+            let Ok(ep_st) = serde_json::from_str::<serde_json::Value>(&txt) else { continue; };
+            let ep_id = ep_st.get("endpoint_id").and_then(|v| v.as_str()).unwrap_or("slot_0").to_string();
+            if let Some(leases) = ep_st.get("active_leases").and_then(|v| v.as_array()) {
+                for l in leases {
+                    let exp = l.get("claim_expires_at").or_else(|| l.get("expires_at")).and_then(|v| v.as_u64()).unwrap_or(0);
+                    if exp > 0 && exp <= now_epoch {
+                        continue;
+                    }
+                    let rem = exp.saturating_sub(now_epoch);
+                    let nid = l.get("node_id").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+                    let t_obj = json!({
+                        "endpoint_id": ep_id,
+                        "node_id": nid,
+                        "task_id": l.get("task_id").and_then(|v| v.as_str()).unwrap_or("task"),
+                        "state": l.get("state").and_then(|v| v.as_str()).unwrap_or("ACTIVE"),
+                        "priority": l.get("priority").and_then(|v| v.as_i64()).unwrap_or(50),
+                        "raw_priority": l.get("raw_priority").or_else(|| l.get("priority")).and_then(|v| v.as_i64()).unwrap_or(50),
+                        "relationship": l.get("relationship").and_then(|v| v.as_str()).unwrap_or("local_lodge"),
+                        "aging_cap": l.get("aging_cap").and_then(|v| v.as_i64()).unwrap_or(89),
+                        "ring_id": l.get("ring_id").and_then(|v| v.as_str()).unwrap_or(""),
+                        "lease_epoch": l.get("lease_epoch").and_then(|v| v.as_u64()).unwrap_or(0),
+                        "ttl_remaining_sec": rem,
+                        "transport": l.get("transport").and_then(|v| v.as_str()).unwrap_or("local"),
+                    });
+                    tasks_by_node.entry(nid).or_default().push(t_obj.clone());
+                    swarm_tasks.push(t_obj);
+                }
+            }
+            if let Some(waiters) = ep_st.get("waiters").and_then(|v| v.as_array()) {
+                for (idx, w) in waiters.iter().enumerate() {
+                    let wu = w.get("wait_until").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if wu > 0 && wu <= now_epoch {
+                        continue;
+                    }
+                    let nid = w.get("node_id").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+                    let t_obj = json!({
+                        "endpoint_id": ep_id,
+                        "node_id": nid,
+                        "task_id": w.get("task_id").and_then(|v| v.as_str()).unwrap_or("task"),
+                        "state": format!("QUEUED #{}", idx + 1),
+                        "priority": w.get("priority").and_then(|v| v.as_i64()).unwrap_or(50),
+                        "raw_priority": w.get("raw_priority").or_else(|| w.get("priority")).and_then(|v| v.as_i64()).unwrap_or(50),
+                        "relationship": w.get("relationship").and_then(|v| v.as_str()).unwrap_or("local_lodge"),
+                        "aging_cap": w.get("aging_cap").and_then(|v| v.as_i64()).unwrap_or(89),
+                        "ring_id": w.get("ring_id").and_then(|v| v.as_str()).unwrap_or(""),
+                        "lease_epoch": 0,
+                        "ttl_remaining_sec": wu.saturating_sub(now_epoch),
+                        "transport": w.get("transport").and_then(|v| v.as_str()).unwrap_or("local"),
+                    });
+                    tasks_by_node.entry(nid).or_default().push(t_obj.clone());
+                    swarm_tasks.push(t_obj);
+                }
+            }
+        }
+    }
+
+    // Build ranked hierarchical member list for own_ring: Rank 1 Master + Ranks 2..N peers
+    let mut ring_members: Vec<serde_json::Value> = Vec::new();
+    let self_addr = if !own_ring_id.is_empty() && !self_fp.is_empty() {
+        format!("{}:{}", own_ring_id, self_fp)
+    } else {
+        String::new()
+    };
+    let self_tasks = tasks_by_node.get(&self_node).cloned().unwrap_or_default();
+    let self_telemetry: serde_json::Value = match fs::read_to_string(swarm_dir.join("self_telemetry.json")).await {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|_| json!({})),
+        Err(_) => json!({}),
+    };
+    ring_members.push(json!({
+        "rank": 1,
+        "node_id": self_node,
+        "role": "master",
+        "state": if sw_role == "standby" { "standby" } else { "online" },
+        "compute_class": self_telemetry.get("compute_class").and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| std::env::var("LODGE_COMPUTE_CLASS").unwrap_or_else(|_| "full_compute".to_string())),
+        "compute_telemetry": self_telemetry,
+        "addr": self_addr,
+        "ewma_rtt_ms": 0.0,
+        "composite_score": serde_json::Value::Null,
+        "pinned": true,
+        "active_tasks": self_tasks,
+    }));
+
+    let mut raw_peers: Vec<serde_json::Value> = sw_peers_val
+        .get("peers")
+        .and_then(|v| v.as_object())
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default();
+    raw_peers.sort_by_key(|p| {
+        (
+            p.get("rank").and_then(|v| v.as_u64()).unwrap_or(999),
+            p.get("node_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        )
+    });
+    for (idx, p) in raw_peers.iter().enumerate() {
+        let pnid = p.get("node_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if pnid.is_empty() || pnid == self_node {
+            continue;
+        }
+        let mut p_tasks = tasks_by_node.get(&pnid).cloned().unwrap_or_default();
+        if let Some(hb_tasks) = p.get("active_tasks").and_then(|v| v.as_array()) {
+            for ht in hb_tasks {
+                p_tasks.push(ht.clone());
+                let already = swarm_tasks.iter().any(|x| {
+                    x.get("node_id").and_then(|v| v.as_str()) == Some(pnid.as_str())
+                        && x.get("task_id") == ht.get("task_id")
+                });
+                if !already {
+                    let mut remote_t = ht.clone();
+                    if let Some(obj) = remote_t.as_object_mut() {
+                        obj.entry("node_id").or_insert_with(|| json!(pnid));
+                        obj.entry("transport").or_insert_with(|| json!("mqtt"));
+                    }
+                    swarm_tasks.push(remote_t);
+                }
+            }
+        }
+        let p_fp = p.get("node_addr_fp").and_then(|v| v.as_str()).unwrap_or("");
+        let p_addr = p.get("addr").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| {
+            if !own_ring_id.is_empty() && !p_fp.is_empty() {
+                format!("{}:{}", own_ring_id, p_fp)
+            } else {
+                String::new()
+            }
+        });
+        ring_members.push(json!({
+            "rank": p.get("rank").and_then(|v| v.as_u64()).unwrap_or((idx + 2) as u64),
+            "node_id": pnid,
+            "role": "subordinate",
+            "state": p.get("state").and_then(|v| v.as_str()).unwrap_or("online"),
+            "compute_class": p.get("compute_class").and_then(|v| v.as_str()).unwrap_or("full_compute"),
+            "compute_telemetry": p.get("compute_telemetry").cloned().unwrap_or_else(|| json!({})),
+            "addr": p_addr,
+            "qos_tag": p.get("qos_tag").and_then(|v| v.as_str()).unwrap_or(""),
+            "ewma_rtt_ms": p.get("ewma_rtt_ms").cloned().unwrap_or(serde_json::Value::Null),
+            "composite_score": p.get("composite_score").cloned().unwrap_or(serde_json::Value::Null),
+            "pinned": p.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false),
+            "active_tasks": p_tasks,
+        }));
+    }
+
+    let mut sw_last_lines = Vec::new();
+    if let Ok(content) = fs::read_to_string(swarm_dir.join("daemon.log")).await {
+        for l in content.lines().rev().take(15) {
+            let t = l.trim();
+            if !t.is_empty() {
+                sw_last_lines.push(strip_ansi(t));
+            }
+        }
+        sw_last_lines.reverse();
+    }
+
+    let mut sw_recent_inbox: Vec<serde_json::Value> = Vec::new();
+    if let Ok(content) = fs::read_to_string(swarm_dir.join("agent_inbox.jsonl")).await {
+        for l in content.lines().rev().take(5) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(l) {
+                sw_recent_inbox.push(v);
+            }
+        }
+        sw_recent_inbox.reverse();
+    }
+
+    let total_rings = (if !own_ring_id.is_empty() { 1 } else { 0 }) + memberships_arr.len();
+    let peer_count = ring_members.len().saturating_sub(1);
+    let sw_phase = if sw_alive {
+        format!(
+            "Active ({} Ring{} · {} Peer{} · {} Task{})",
+            total_rings,
+            if total_rings == 1 { "" } else { "s" },
+            peer_count,
+            if peer_count == 1 { "" } else { "s" },
+            swarm_tasks.len(),
+            if swarm_tasks.len() == 1 { "" } else { "s" },
+        )
+    } else if !own_ring_id.is_empty() || !memberships_arr.is_empty() {
+        format!("Mesh Idle ({} Ring{} · Daemon Stopped)", total_rings, if total_rings == 1 { "" } else { "s" })
+    } else {
+        "Solo Mode".to_string()
+    };
+
+    tasks.push(json!({
+        "id": "sys_swarm_mesh",
+        "name": "sys_swarm_mesh",
+        "task_type": "swarm_mesh",
+        "type": "swarm_mesh",
+        "phase": sw_phase,
+        "done": false,
+        "paused": false,
+        "pid_alive": sw_alive,
+        "pid": sw_pid,
+        "mtime_secs": now_epoch,
+        "is_subagent": false,
+        "subagent_tier": "sys",
+        "meta_cmd": "Sovereign Dual-Ring Swarm Mesh & Distributed FIFO Tasks",
+        "summary": format!(
+            "Swarm Mesh: {} ({} members, {} foreign, {} tasks)",
+            if !own_ring_slug.is_empty() { own_ring_slug.as_str() } else { sw_role.as_str() },
+            ring_members.len(),
+            memberships_arr.len(),
+            swarm_tasks.len(),
+        ),
+        "swarm_mesh": {
+            "role": sw_role,
+            "node_id": self_node,
+            "node_addr_fp": self_fp,
+            "ca_active": sw_ca_active,
+            "hlc_offset_ms": sw_clock_val.get("coord_offset_ms").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            "own_ring": {
+                "ring_id": own_ring_id,
+                "slug": own_ring_slug,
+                "broker_url": own_ring_broker,
+                "tls_mode": own_ring_tls,
+                "self_addr": self_addr,
+                "members": ring_members,
+            },
+            "memberships_max": memberships_max,
+            "memberships": memberships_arr,
+            "tasks": swarm_tasks,
+            "recent_inbox": sw_recent_inbox,
+        },
+        "last_lines": sw_last_lines,
+    }));
+
     // 4c. Active Training Forge Runs & Live Colab GPU Fleet
     let train_runs_dir = state.george_dir.join("training").join("runs");
     if let Ok(mut entries) = fs::read_dir(&train_runs_dir).await {
@@ -1838,6 +2145,48 @@ pub async fn get_task_trajectory(
             "id": clean_id,
             "trajectory": content,
             "phase": "Event Bus Active",
+            "done": false
+        })).into_response();
+    }
+
+    if clean_id == "sys_swarm_mesh" || clean_id == "swarm_mesh" {
+        let sw_log = state.george_dir.join("swarm").join("daemon.log");
+        let sw_inbox = state.george_dir.join("swarm").join("agent_inbox.jsonl");
+        let mut sections: Vec<String> = Vec::new();
+        if let Ok(c) = fs::read_to_string(&sw_log).await {
+            let lines: Vec<&str> = c.lines().collect();
+            let start = lines.len().saturating_sub(500);
+            let body = lines[start..].join("\n");
+            if !body.trim().is_empty() {
+                sections.push(body);
+            }
+        }
+        if let Ok(ic) = fs::read_to_string(&sw_inbox).await {
+            let mut msgs: Vec<String> = Vec::new();
+            for l in ic.lines().rev().take(20) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(l) {
+                    let sender = v.get("sender").and_then(|x| x.as_str()).unwrap_or("peer");
+                    let chan = v.get("channel").and_then(|x| x.as_str()).unwrap_or("chat");
+                    let addr = v.get("addr").and_then(|x| x.as_str()).unwrap_or("");
+                    let body = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
+                    msgs.push(format!("[INBOX/{}] {} ({}): {}", chan, sender, addr, body));
+                }
+            }
+            msgs.reverse();
+            if !msgs.is_empty() {
+                sections.push(format!("── Recent Signed Agent-Mesh Messages ──\n{}", msgs.join("\n")));
+            }
+        }
+        let content = if sections.is_empty() {
+            "Swarm daemon log empty. Click START DAEMON to bring up the Dual-Ring mTLS mesh listener.".to_string()
+        } else {
+            sections.join("\n\n")
+        };
+        return Json(json!({
+            "status": "ok",
+            "id": clean_id,
+            "trajectory": content,
+            "phase": "Swarm Mesh",
             "done": false
         })).into_response();
     }

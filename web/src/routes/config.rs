@@ -219,6 +219,7 @@ pub async fn get_config_full(State(state): State<Arc<AppState>>) -> impl IntoRes
         "LODGE_NODE_CALLSIGN": map.get("LODGE_NODE_CALLSIGN").cloned().unwrap_or_else(|| "george".into()),
         "LODGE_NODE_MODE": map.get("LODGE_NODE_MODE").cloned().unwrap_or_else(|| "independent".into()),
         "DISCORD_SWARM_POSTURE": map.get("DISCORD_SWARM_POSTURE").cloned().unwrap_or_else(|| "direct-on-mention".into()),
+        "SWARM_PEER_TOOL_TRUST": map.get("SWARM_PEER_TOOL_TRUST").cloned().unwrap_or_else(|| "full_trust".into()),
         "DISCORD_MASTER_BOT_ID": map.get("DISCORD_MASTER_BOT_ID").cloned().unwrap_or_default(),
         "DISCORD_PEER_BOT_IDS": map.get("DISCORD_PEER_BOT_IDS").cloned().unwrap_or_default(),
         "DISCORD_BOT_TOKEN": map.get("DISCORD_BOT_TOKEN").cloned().unwrap_or_default(),
@@ -233,6 +234,11 @@ pub async fn get_config_full(State(state): State<Arc<AppState>>) -> impl IntoRes
         "TELEGRAM_CHAT_ID": map.get("TELEGRAM_CHAT_ID").cloned().unwrap_or_default(),
     });
 
+    let tray_training_keys = json!({
+        "HF_TOKEN": map.get("HF_TOKEN").cloned().unwrap_or_default(),
+        "HF_BACKUP_REPO": map.get("HF_BACKUP_REPO").cloned().unwrap_or_default(),
+    });
+
     Json(json!({
         "chamber1_gauge": gauge,
         "chamber2_trays": {
@@ -241,6 +247,7 @@ pub async fn get_config_full(State(state): State<Arc<AppState>>) -> impl IntoRes
             "memory": tray_memory,
             "network": tray_network,
             "socials": tray_socials,
+            "training_keys": tray_training_keys,
         },
         "chamber3_raw": {
             "limits": limits_content,

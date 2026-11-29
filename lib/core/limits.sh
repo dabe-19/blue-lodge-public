@@ -97,7 +97,7 @@ limits_get() {
         local line
         line=$(grep "^${key}=" "$LIMITS_CONF" 2>/dev/null | tail -n 1)
         if [ -n "$line" ]; then
-            echo "${line#*=}" | tr -d '[:space:]'
+            echo "${line#*=}" | tr -d '[:space:]"'"'"
             return 0
         fi
     fi

@@ -29,17 +29,24 @@ ddg_html='<table><tr><td><a rel="nofollow" href="https://ddg.example/one" class=
 cfg() { jq -n --argjson sx "$1" --argjson br "$2" --argjson se "$3" --arg dd "$4" --argjson sxs "${5:-200}" --argjson brs "${6:-200}" \
     '{searxng:{status:$sxs,body:$sx},brave:{status:$brs,body:$br},serper:{status:200,body:$se},ddg:{status:200,html:$dd}}' > "$d/cfg.json"; }
 
-describe "SearXNG healthy → used alone, multi-engine consensus"
+describe "SearXNG healthy → used alone, omits engines= when zero cooldowns"
 cfg "$sx_good" "$brave_ok" "$serper_ok" "$ddg_html"; : > "$d/req.jsonl"
 out=$(R --query "capital of france")
 assert_eq "searxng" "$(jq -r .provider <<<"$out")" "provider searxng"
 assert_eq "3" "$(jq '.results|length' <<<"$out")" "3 results"
 assert_eq "0" "$(count brave)" "brave not called"
-eng=$(jq -r '.query' "$d/req.jsonl" 2>/dev/null | head -0; jq -r 'select(.route=="searxng")|.query.engines' "$d/req.jsonl" | head -1)
-assert_contains "$eng" "mojeek" "default engines include re-verified mojeek"
-assert_contains "$eng" "yahoo" "default engines include re-verified yahoo"
-assert_not_contains "$eng" "zapmeta" "suspended zapmeta removed from default set"
-assert_not_contains "$eng" "qwant" "CAPTCHA-prone qwant not in default set"
+eng=$(jq -r 'select(.route=="searxng")|.query.engines // "OMITTED"' "$d/req.jsonl" | head -1)
+assert_eq "OMITTED" "$eng" "default healthy call omits engines= to use full settings.yml pool"
+# Also verify default fallback pool constant excludes bing/zapmeta/qwant and includes broad keyless engines
+pool=$(python3 -c 'import sys; sys.path.insert(0, "'"$LODGE_DIR"'/lib/tools"); import search_router as sr; print(sr.SEARXNG_GENERAL_ENGINES)')
+assert_contains "$pool" "yandex" "default pool includes broad keyless yandex"
+assert_contains "$pool" "seznam" "default pool includes broad keyless seznam"
+assert_contains "$pool" "boardreader" "default pool includes forum engine boardreader"
+assert_contains "$pool" "brave" "default pool includes keyless searxng brave"
+assert_contains "$pool" "yahoo" "default pool includes yahoo"
+assert_not_contains "$pool" "bing" "bing stays excluded from default pool"
+assert_not_contains "$pool" "zapmeta" "suspended zapmeta removed from default pool"
+assert_not_contains "$pool" "qwant" "CAPTCHA-prone qwant not in default pool"
 
 describe "cache: second identical call served from cache"
 : > "$d/req.jsonl"
@@ -114,6 +121,25 @@ cfg "$sx_good" "$brave_ok" "$serper_ok" "$ddg_html"
 ws=$(bash -c 'source "$LODGE_DIR/lib/ui/ui.sh" 2>/dev/null; source "$LODGE_DIR/lib/core/api.sh" 2>/dev/null; source "$LODGE_DIR/lib/comms/web.sh" 2>/dev/null; SEARCH_NO_CACHE=1 web_search "wired query" 3' </dev/null 2>&1)
 assert_contains "$ws" "[1] A [bing,duckduckgo]" "formatted result line"
 assert_contains "$ws" "provider=searxng" "provider footer"
+
+describe "Brave 402 circuit-breaker cooldown skips hammering paid endpoint"
+cfg '{"results":[]}' '{}' "$serper_ok" "$ddg_html" 200 402; : > "$d/req.jsonl"
+out1=$(GEORGE_DIR="$GEORGE_TEST_SANDBOX/brave402" R --query "first 402 probe")
+assert_eq "1" "$(count brave)" "first call hits brave and gets 402"
+assert_contains "$(jq -c .providers_tried <<<"$out1")" "HTTPError:402" "402 recorded"
+out2=$(GEORGE_DIR="$GEORGE_TEST_SANDBOX/brave402" R --query "second 402 probe")
+assert_eq "1" "$(count brave)" "second call skips brave via cooldown"
+assert_contains "$(jq -c .providers_tried <<<"$out2")" "cooldown:http_402" "cooldown reason recorded"
+
+describe "paced multi-query batch subcommand & web_search_batch"
+cfg "$sx_good" "$brave_ok" "$serper_ok" "$ddg_html"; : > "$d/req.jsonl"
+bout=$(SEARCH_NO_PACE=1 python3 "$LODGE_DIR/lib/tools/search_router.py" batch --no-cache --queries-json '["first batch q","second batch q"]' --max-results 3 --pace 0 --format json 2>/dev/null)
+assert_eq "true" "$(jq -r .ok <<<"$bout")" "batch ok"
+assert_eq "2" "$(jq -r .query_count <<<"$bout")" "batch ran 2 queries"
+assert_eq "6" "$(jq -r .total_hits <<<"$bout")" "batch aggregated 6 hits"
+btxt=$(bash -c 'source "$LODGE_DIR/lib/ui/ui.sh" 2>/dev/null; source "$LODGE_DIR/lib/core/api.sh" 2>/dev/null; source "$LODGE_DIR/lib/comms/web.sh" 2>/dev/null; SEARCH_NO_CACHE=1 SEARCH_NO_PACE=1 web_search_batch '\''["alpha q","beta q"]'\'' 2' </dev/null 2>&1)
+assert_contains "$btxt" "== [1] alpha q" "batch text section 1"
+assert_contains "$btxt" "== [2] beta q" "batch text section 2"
 
 kill "$mpid" 2>/dev/null
 test_end

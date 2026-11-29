@@ -72,6 +72,9 @@ Hardware monitoring, stock `llama.cpp` multi-GPU topology, remote Proxmox nodes,
 
 - [[INSTRUMENT_RACK|Instrument Rack & Fabric Topology]] — Real-time control/compute node probe, slot utilization, latency, and `/api/rack` API.
 - [[INFERENCE_FABRIC|Inference Fabric Guide]] — Multi-tier remote GPU clusters, SSH tunnels, and load balancing.
+- [[SWARM_DUAL_RING_MTLS_PLAN|Swarm Dual-Ring mTLS Architecture]] — Automated Swarm CA, CSR mTLS peering, 8B+2B addressing, dense ranking, and proportional FIFO priority scaling.
+- [[SWARM_NETWORKING_AND_FIREWALL|Swarm Networking, Firewall & Fleet Code Sync Guide]] — LAN/WSL2/k3s port setup, TLS 1.3 mTLS verification, and read-only GitHub deploy key / PAT setup for zero-touch `code_sync`.
+- [[SWARM_AUTONOMOUS_DIALOGUE_PLAN|Swarm Autonomous MQTT Dialogue Plan]] — Cross-node RFC for bounded autonomous peer check-ins, hybrid batch/wake sweeps, constructive prompt templates, and Sleep-Cycle dream integration.
 - [[BACKEND_VALIDATION|Backend Validation Guide]] — Validating endpoint health, OpenAI compatibility, and streaming latency.
 - [[PROXMOX_GPU_SETUP|Proxmox GPU Passthrough]] — Provisioning dedicated inference nodes with GPU passthrough.
 - [[ADRENO_GPU_SETUP|Adreno GPU Setup]] — Running local llama.cpp on Android/Termux using Vulkan shaders.

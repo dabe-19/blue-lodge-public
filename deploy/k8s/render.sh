@@ -16,16 +16,32 @@ REPO_PATH="${LODGE_HOST_REPO:-$HOST_HOME/projects/blue-lodge}"
 
 mkdir -p "$OUT_DIR"
 rm -f "$OUT_DIR"/*.yaml
+rm -rf "$OUT_DIR/optional"
 
-for f in "$SCRIPT_DIR"/*.yaml; do
-    [ -f "$f" ] || continue
-    base="$(basename "$f")"
+_render_one() {
+    local src="$1" dst="$2"
     sed \
         -e "s|/home/user/projects/blue-lodge|${REPO_PATH}|g" \
         -e "s|/home/user/models|${MODELS}|g" \
         -e "s|/home/user|${HOST_HOME}|g" \
-        "$f" > "$OUT_DIR/$base"
+        "$src" > "$dst"
+}
+
+for f in "$SCRIPT_DIR"/*.yaml; do
+    [ -f "$f" ] || continue
+    _render_one "$f" "$OUT_DIR/$(basename "$f")"
 done
 
-printf '[✓] Rendered %d Kubernetes manifest(s) into %s\n' "$(ls -1 "$OUT_DIR"/*.yaml 2>/dev/null | wc -l)" "$OUT_DIR"
+if [ -d "$SCRIPT_DIR/optional" ]; then
+    mkdir -p "$OUT_DIR/optional"
+    for f in "$SCRIPT_DIR/optional"/*.yaml; do
+        [ -f "$f" ] || continue
+        _render_one "$f" "$OUT_DIR/optional/$(basename "$f")"
+    done
+fi
+
+printf '[✓] Rendered %d core + %d optional Kubernetes manifest(s) into %s\n' \
+    "$(ls -1 "$OUT_DIR"/*.yaml 2>/dev/null | wc -l)" \
+    "$(ls -1 "$OUT_DIR/optional"/*.yaml 2>/dev/null | wc -l)" \
+    "$OUT_DIR"
 printf '    LODGE_HOST_HOME=%s | MODELS_DIR=%s | LODGE_HOST_REPO=%s\n' "$HOST_HOME" "$MODELS" "$REPO_PATH"

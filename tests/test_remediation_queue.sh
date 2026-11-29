@@ -90,4 +90,21 @@ describe "Remediation Task Queue"
       _teardown_remediation
   }
 
+  it "never sweeps live LODGE_DIR/.sandboxes during test runs or with external GEORGE_DIR" && {
+      _setup_remediation
+      fake_lodge=$(mktemp -d)
+      mkdir -p "$fake_lodge/.sandboxes/remediation_live_guard_test"
+      orig_lodge="$LODGE_DIR"
+      LODGE_DIR="$fake_lodge"
+      # 1. With _LODGE_TESTING=1, sweep must no-op
+      _LODGE_TESTING=1 remediation_sweep_sandboxes
+      assert_eq "$([ -d "$fake_lodge/.sandboxes/remediation_live_guard_test" ] && echo 1 || echo 0)" "1"
+      # 2. Even without _LODGE_TESTING, external REMEDIATION_DIR (not under LODGE_DIR) must no-op
+      _LODGE_TESTING=0 LODGE_TEST_MODE=0 remediation_sweep_sandboxes
+      assert_eq "$([ -d "$fake_lodge/.sandboxes/remediation_live_guard_test" ] && echo 1 || echo 0)" "1"
+      LODGE_DIR="$orig_lodge"
+      rm -rf "$fake_lodge"
+      _teardown_remediation
+  }
+
 test_end

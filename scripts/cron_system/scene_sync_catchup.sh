@@ -48,11 +48,22 @@ _seed_total=0
 if [ "$_remaining" -ge "$_sweep_th" ]; then
     _seed_total="$(scene_seed_bulk)" 2>/dev/null
 fi
+# Tag any untagged scenes (e.g. created by scene_seed_bulk) in bounded batches.
+_retagged=0
+if declare -f scene_auto_tag >/dev/null 2>&1; then
+    _db_path="$(scenes_db_path 2>/dev/null || true)"
+    if [ -n "$_db_path" ] && [ -f "$_db_path" ]; then
+        while IFS= read -r _usid; do
+            [ -n "$_usid" ] || continue
+            scene_auto_tag "$_usid" >/dev/null 2>&1 && _retagged=$((_retagged + 1))
+        done < <(sqlite3 "$_db_path" "SELECT s.scene_id FROM scenes s WHERE NOT EXISTS (SELECT 1 FROM scene_tags t WHERE t.scene_id = s.scene_id) LIMIT 100;" 2>/dev/null)
+    fi
+fi
 # Prune zombie scenes whose chunk was removed by decay.
 _pruned="$(scene_prune_orphans)"
 
 {
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) scene_sync_catchup: ${_sync} rescued=${_rescued} pending=${_remaining} seed_total=${_seed_total:-0} pruned=${_pruned:-0}"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) scene_sync_catchup: ${_sync} rescued=${_rescued} pending=${_remaining} seed_total=${_seed_total:-0} retagged=${_retagged} pruned=${_pruned:-0}"
   scene_stats 2>/dev/null
 } >> "$LOG" 2>&1
 

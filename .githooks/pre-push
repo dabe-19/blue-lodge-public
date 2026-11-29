@@ -63,12 +63,19 @@ if [ "$PUSHING_HEAD_BRANCH" -eq 1 ] && [ -f "$REPO_ROOT/lib/knowledge/okf.sh" ] 
     # ── 4. Dual-Remote Mirroring (Keep gitea & origin in lockstep for develop and ecotype/*) ──
     if [ "${LODGE_MIRRORING_PUSH:-0}" -ne 1 ] && { [ "$local_branch" = "develop" ] || [[ "$local_branch" == ecotype/* ]]; }; then
         target_remote="${1:-}"
+        local_head_sha=$(git -C "$REPO_ROOT" rev-parse --verify "refs/heads/$local_branch" 2>/dev/null || true)
         if [ "$target_remote" = "gitea" ] && git -C "$REPO_ROOT" remote get-url origin &>/dev/null; then
-            echo "── [pre-push] Mirroring $local_branch to origin/$local_branch..."
-            LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git -C "$REPO_ROOT" push --no-verify origin "$local_branch" >/dev/null 2>&1 || true
+            orig_sha=$(git -C "$REPO_ROOT" rev-parse --verify "refs/remotes/origin/$local_branch" 2>/dev/null || true)
+            if [ -n "$local_head_sha" ] && [ "$local_head_sha" != "$orig_sha" ]; then
+                echo "── [pre-push] Mirroring $local_branch to origin/$local_branch..."
+                LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git -C "$REPO_ROOT" push --no-verify origin "$local_branch" >/dev/null 2>&1 || true
+            fi
         elif [ "$target_remote" = "origin" ] && git -C "$REPO_ROOT" remote get-url gitea &>/dev/null; then
-            echo "── [pre-push] Mirroring $local_branch to gitea/$local_branch..."
-            LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 git -C "$REPO_ROOT" push --no-verify gitea "$local_branch" >/dev/null 2>&1 || true
+            gitea_sha=$(git -C "$REPO_ROOT" rev-parse --verify "refs/remotes/gitea/$local_branch" 2>/dev/null || true)
+            if [ -n "$local_head_sha" ] && [ "$local_head_sha" != "$gitea_sha" ]; then
+                echo "── [pre-push] Mirroring $local_branch to gitea/$local_branch..."
+                LODGE_MIRRORING_PUSH=1 SKIP_PREPUSH_TESTS=1 git -C "$REPO_ROOT" push --no-verify gitea "$local_branch" >/dev/null 2>&1 || true
+            fi
         fi
     fi
 fi

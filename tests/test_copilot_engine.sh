@@ -10,7 +10,7 @@ LODGE_DIR="$(cd "$TEST_DIR/.." 2>/dev/null && pwd)"
 source "$TEST_DIR/framework.sh"
 
 # Source dependencies
-source "$LODGE_DIR/lib/core/config.sh" 2>/dev/null || true
+# config loaded by framework.sh 2>/dev/null || true
 source "$LODGE_DIR/lib/tools/native_tools.sh" 2>/dev/null || true
 source "$LODGE_DIR/lib/agents/phytology.sh" 2>/dev/null || true
 

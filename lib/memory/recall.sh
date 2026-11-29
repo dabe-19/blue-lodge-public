@@ -43,10 +43,19 @@ recall_init() {
 }
 
 _recall_chunk_markdown() {
-    local filepath="$1"; [ -f "$filepath" ] || return 1
-    LC_ALL=C awk '
+    local filepath="$1" source_hint="${2:-}"
+    [ -f "$filepath" ] || return 1
+    local _journal_mode=0
+    [ "$source_hint" = "journal" ] && _journal_mode=1
+    LC_ALL=C awk -v jmode="$_journal_mode" '
     BEGIN { section = "(preamble)"; content = "" }
     /^## / {
+        # For journal.md, only split on true timestamped entry headers or Sediment so
+        # internal "## " headings inside reflections do not shatter entries into dateless sub-chunks.
+        if (jmode == 1 && $0 !~ /^## ([0-9]{4}-[0-9]{2}-[0-9]{2}|Sediment)/) {
+            content = content "\n" $0
+            next
+        }
         if (content != "") {
             gsub(/\t/, " ", content); gsub(/\n{3,}/, "\n\n", content)
             sub(/^\n+/, "", content); sub(/\n+$/, "", content)
@@ -82,7 +91,7 @@ recall_index_file() {
         _recall_chunk_markdown "$_clean_file_tmp" > "$_rc_tmp"
         rm -f "$_clean_file_tmp"
     else
-        _recall_chunk_markdown "$_sanitized_file_tmp" > "$_rc_tmp"
+        _recall_chunk_markdown "$_sanitized_file_tmp" "$source" > "$_rc_tmp"
     fi
     rm -f "$_sanitized_file_tmp"
 
@@ -122,7 +131,7 @@ _recall_all_sources() {
     [ -f "$LODGE_DIR/journal.md" ] && echo "journal:$LODGE_DIR/journal.md"
     [ -f "./GEORGE.md" ] && echo "george:$PWD/GEORGE.md"
     local gdir="${GEORGE_DIR:-$LODGE_DIR/.george}"
-    [ -f "$gdir/operator_notes.md" ] && echo "user_pref:$gdir/operator_notes.md"
+    [ -f "$gdir/operator_notes.md" ] && echo "operator_notes:$gdir/operator_notes.md"
 }
 
 recall_needs_reindex() {
@@ -303,8 +312,9 @@ SQL
     )
     local count=0
     [ -n "$results" ] && count=$(printf '%s\n' "$results" | grep -c '|' || echo 0)
+    local _hook_query="$safe_query"
     # If strict AND query returned fewer than limit results and query has multiple terms,
-    # supplement with OR query prioritizing journal and user_pref memories.
+    # supplement with OR query prioritizing journal, operator_notes, and user_pref memories.
     if [ "$count" -lt "$limit" ] && [[ "$safe_query" == *" "* ]]; then
         local or_query; or_query=$(_recall_sanitize_query "$query" "OR")
         if [ -n "$or_query" ]; then
@@ -313,10 +323,11 @@ SQL
 SELECT c.source, c.section, replace(replace(snippet(chunks_fts, 2, '>>>', '<<<', '...', 48), char(10), ' '), '|', '/') AS snippet
 FROM chunks_fts JOIN chunks c ON chunks_fts.rowid = c.id
 WHERE chunks_fts MATCH '$or_query'
-ORDER BY CASE WHEN c.source IN ('journal', 'user_pref') THEN 0 ELSE 1 END, bm25(chunks_fts, 5.0, 10.0, 1.0) LIMIT $limit;
+ORDER BY CASE WHEN c.source IN ('journal', 'operator_notes', 'user_pref') THEN 0 ELSE 1 END, bm25(chunks_fts, 5.0, 10.0, 1.0) LIMIT $limit;
 SQL
             )
             if [ -n "$or_results" ]; then
+                _hook_query="$or_query"
                 if [ -n "$results" ]; then
                     results=$(printf '%s\n%s\n' "$results" "$or_results" | awk -F'|' '!seen[$1"|"$2]++')
                 else
@@ -344,7 +355,7 @@ SQL
         local _sh_src="${LODGE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)}/lib/memory/scenes.sh"
         [ -f "$_sh_src" ] && source "$_sh_src" 2>/dev/null
     }
-    declare -f scene_search_hooks >/dev/null 2>&1 && scene_search_hooks "$safe_query" "$limit" >/dev/null 2>&1 || true
+    declare -f scene_search_hooks >/dev/null 2>&1 && scene_search_hooks "$_hook_query" "$limit" >/dev/null 2>&1 || true
     [ -n "$results" ] && printf '%s\n' "$results" | head -n "$limit"
     return 0
 }
@@ -408,14 +419,15 @@ recall_search_context() {
     local safe_query; safe_query=$(_recall_sanitize_query "$query")
     [ -z "$safe_query" ] && return 0
 
-    local _rsc_json=""
+    local _rsc_json="" _rsc_hook_q="$safe_query"
     if [[ "${_RECALL_JSON1_OK:-0}" == "1" ]]; then
         local json_query="SELECT json_group_array(json_object('src', source, 'sec', section, 'body', body)) FROM (SELECT c.source, c.section, CASE WHEN length(c.content) <= $max_chars THEN c.content ELSE substr(c.content, 1, $max_chars) || '...' END AS body FROM chunks_fts JOIN chunks c ON chunks_fts.rowid = c.id WHERE chunks_fts MATCH"
         _rsc_json=$(sqlite3 "$RECALL_DB" "$json_query '$safe_query' ORDER BY bm25(chunks_fts, 5.0, 10.0, 1.0) LIMIT $limit);")
         if [ -z "$_rsc_json" ] || [ "$_rsc_json" = "[]" ] || [ "$_rsc_json" = "null" ]; then
             local or_query_j; or_query_j=$(_recall_sanitize_query "$query" "OR")
             if [ -n "$or_query_j" ]; then
-                _rsc_json=$(sqlite3 "$RECALL_DB" "$json_query '$or_query_j' ORDER BY CASE WHEN c.source IN ('journal', 'user_pref') THEN 0 ELSE 1 END, bm25(chunks_fts, 5.0, 10.0, 1.0) LIMIT $limit);")
+                _rsc_hook_q="$or_query_j"
+                _rsc_json=$(sqlite3 "$RECALL_DB" "$json_query '$or_query_j' ORDER BY CASE WHEN c.source IN ('journal', 'operator_notes', 'user_pref') THEN 0 ELSE 1 END, bm25(chunks_fts, 5.0, 10.0, 1.0) LIMIT $limit);")
             fi
         fi
     else
@@ -423,7 +435,10 @@ recall_search_context() {
         local results; results=$(sqlite3 -separator '|' "$RECALL_DB" "$sel_query '$safe_query' ORDER BY bm25(chunks_fts, 5.0, 10.0, 1.0) LIMIT $limit;")
         if [ -z "$results" ]; then
             local or_query; or_query=$(_recall_sanitize_query "$query" "OR")
-            [ -n "$or_query" ] && results=$(sqlite3 -separator '|' "$RECALL_DB" "$sel_query '$or_query' ORDER BY CASE WHEN c.source IN ('journal', 'user_pref') THEN 0 ELSE 1 END, bm25(chunks_fts, 5.0, 10.0, 1.0) LIMIT $limit;")
+            if [ -n "$or_query" ]; then
+                _rsc_hook_q="$or_query"
+                results=$(sqlite3 -separator '|' "$RECALL_DB" "$sel_query '$or_query' ORDER BY CASE WHEN c.source IN ('journal', 'operator_notes', 'user_pref') THEN 0 ELSE 1 END, bm25(chunks_fts, 5.0, 10.0, 1.0) LIMIT $limit;")
+            fi
         fi
         if [ -n "$results" ]; then
             local _rsc_arr='[]'
@@ -455,7 +470,7 @@ recall_search_context() {
         local _sh_src="${LODGE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)}/lib/memory/scenes.sh"
         [ -f "$_sh_src" ] && source "$_sh_src" 2>/dev/null
     }
-    declare -f scene_search_hooks >/dev/null 2>&1 && scene_search_hooks "$safe_query" "$limit" >/dev/null 2>&1 || true
+    declare -f scene_search_hooks >/dev/null 2>&1 && scene_search_hooks "$_rsc_hook_q" "$limit" >/dev/null 2>&1 || true
 
     if declare -f cache_put &>/dev/null; then
         cache_put "$_rsc_cache_key" "recall" "$_rsc_json"

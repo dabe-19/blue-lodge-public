@@ -62,7 +62,9 @@ from lib.tools.common import (
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "pools": ["NIGHT", "SNEK", "MIN", "USDM", "DJED", "USDCX", "IAG", "HOSKY", "WMTX"],
+    "priority_pools": ["NIGHT"],
     "slow_pools": ["IAG", "HOSKY", "WMTX"],
+    "priority_interval_s": 25,
     "interval_s": 60,
     "slow_interval_s": 300,
     "providers": ["dolos", "blockfrost", "koios"],
@@ -618,6 +620,7 @@ def tick(assets: Optional[List[str]] = None, now: Optional[float] = None, con=No
             out["status"] = "budget_exhausted"
             return out
         out["provider"], out["cadence_multiplier"] = src.name, mult
+        priority = set(cfg.get("priority_pools") or [])
         slow = set(cfg.get("slow_pools") or [])
         for asset in assets or cfg["pools"]:
             try:
@@ -625,7 +628,12 @@ def tick(assets: Optional[List[str]] = None, now: Optional[float] = None, con=No
             except Exception as e:
                 out["errors"].append({"asset": asset, "error": f"resolve: {type(e).__name__}: {e}"})
                 continue
-            base_iv = cfg["slow_interval_s"] if st["asset"] in slow else cfg["interval_s"]
+            if st["asset"] in priority:
+                base_iv = cfg.get("priority_interval_s", 25)
+            elif st["asset"] in slow:
+                base_iv = cfg["slow_interval_s"]
+            else:
+                base_iv = cfg["interval_s"]
             if not assets and st.get("last_checked") and now - st["last_checked"] < base_iv * mult - 5:
                 continue
             try:

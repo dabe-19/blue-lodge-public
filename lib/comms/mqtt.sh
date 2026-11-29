@@ -147,16 +147,19 @@ _mqtt_build_args() {
         _MQTT_ARGS+=(-P "$_mqtt_cred_pass")
     fi
 
-    # TLS
-    if [ "$MQTT_TLS" = "1" ]; then
-        if [ -n "$MQTT_CAFILE" ] && [ -f "$MQTT_CAFILE" ]; then
-            _MQTT_ARGS+=(--cafile "$MQTT_CAFILE")
+    # TLS / mTLS (supports both MQTT_CAFILE and MQTT_CA_FILE conventions for K8s/Hiram parity)
+    local _ca="${MQTT_CAFILE:-${MQTT_CA_FILE:-}}"
+    local _cert="${MQTT_CERTFILE:-${MQTT_CERT_FILE:-}}"
+    local _key="${MQTT_KEYFILE:-${MQTT_KEY_FILE:-}}"
+    if [ "${MQTT_TLS:-0}" = "1" ] || [ "${MQTT_TLS_MODE:-}" = "tls" ] || [ "${MQTT_TLS_MODE:-}" = "mtls" ] || [ -n "$_ca" ] || [ -n "$_cert" ]; then
+        if [ -n "$_ca" ] && [ -f "$_ca" ]; then
+            _MQTT_ARGS+=(--cafile "$_ca")
         fi
-        if [ -n "$MQTT_CERTFILE" ] && [ -f "$MQTT_CERTFILE" ]; then
-            _MQTT_ARGS+=(--cert "$MQTT_CERTFILE")
+        if [ -n "$_cert" ] && [ -f "$_cert" ]; then
+            _MQTT_ARGS+=(--cert "$_cert")
         fi
-        if [ -n "$MQTT_KEYFILE" ] && [ -f "$MQTT_KEYFILE" ]; then
-            _MQTT_ARGS+=(--key "$MQTT_KEYFILE")
+        if [ -n "$_key" ] && [ -f "$_key" ]; then
+            _MQTT_ARGS+=(--key "$_key")
         fi
     fi
 }

@@ -340,22 +340,27 @@
     "type": "function",
     "function": {
       "name": "web_search",
-      "description": "Search the live web using sovereign local SearXNG metasearch (Google, Bing, DuckDuckGo, Brave, Wikipedia) with automatic POSIX curl fallback. Supports bang syntax (!it, !science, !gh, !arxiv). Returns URLs, titles, and snippets.",
+      "description": "Search the live web using sovereign local SearXNG metasearch (broad keyless non-Bing engine pool) with automatic fallback. Supports single `query` or paced multi-query `queries` array (up to 8 queries sequentially in one turn with rate-limit pacing) and bang syntax (!it, !science, !gh, !arxiv). Returns URLs, titles, and snippets.",
       "parameters": {
         "type": "object",
         "properties": {
           "query": {
             "type": "string",
-            "description": "Search query terms or bang syntax (e.g. !it rust async, !science quantum)."
+            "description": "Single search query terms or bang syntax (e.g. !it rust async, !science quantum)."
+          },
+          "queries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional batch of up to 8 search queries to run sequentially with polite pacing in one turn (preferred over parallel web_search bursts to avoid upstream rate limits)."
           },
           "count": {
             "type": "integer",
-            "description": "Number of search results to return (default 5)."
+            "description": "Number of search results to return per query (default 5)."
           }
         },
-        "required": [
-          "query"
-        ]
+        "required": []
       }
     }
   },
@@ -5043,6 +5048,295 @@
         "required": [
           "action"
         ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "swarm_peers",
+      "description": "Inspect live Sovereign Swarm dual-ring peers, their compute power (GPU, VRAM, CPU, RAM), active model, estimated inference speed (tok/s, speed tier), network RTT, active tasks, and smart delegation recommendations (best peer for fast web searches vs heavy autonomous ReAct tasks). Call this before delegating so you pick the fastest idle peer.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "swarm_web_search",
+      "description": "Offload a fast, zero-GPU web search to an online Sovereign Swarm peer node over encrypted mTLS MQTT and return structured search results directly into your current turn. Ideal when your local node is busy or slow, or to parallelize research across peers.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Search query string (concise keywords)."
+          },
+          "peer": {
+            "type": "string",
+            "description": "Optional target peer node name (e.g. 'Hiram'). Omit or pass 'auto' to automatically pick the lowest-latency online peer."
+          },
+          "max_results": {
+            "type": "integer",
+            "description": "Maximum number of search results to return (1-10, default 5)."
+          },
+          "ring_id": {
+            "type": "string",
+            "description": "Optional 8-hex-char ring ID override. Usually omitted so the best active ring is auto-selected."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "swarm_delegate_task",
+      "description": "Delegate an autonomous ReAct research, analysis, coding, or operational task to a peer node in the Sovereign Swarm over encrypted mTLS MQTT. Deliverables return over the signed mTLS backchannel (saved locally to .george/runs/swarm_task_<id>/final_reply.md) and, if reply_channel is set, are posted locally by YOUR originating node rather than a foreign guild. Pass workload_class + require_caps with peer='auto' to route to an idle capable peer.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "objective": {
+            "type": "string",
+            "description": "Clear, self-contained task objective and deliverables for the peer node's ReAct loop."
+          },
+          "peer": {
+            "type": "string",
+            "description": "Optional target peer node name (e.g. 'Hiram'). Omit or pass 'auto' to automatically pick the best idle capable peer."
+          },
+          "workload_class": {
+            "type": "string",
+            "enum": [
+              "web_research",
+              "code_review",
+              "summarization",
+              "doc_analysis",
+              "backtest_sim",
+              "vision_analysis"
+            ],
+            "description": "Optional stateless workload class for capability-matched routing to an idle helper peer (never node-bound domains like sdr/tyler/capital_execution)."
+          },
+          "require_caps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional required peer tool capabilities (e.g. ['web_search', 'research_sandbox'] or ['backtest_venv'])."
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "backchannel",
+              "peer_discord"
+            ],
+            "description": "Deliverable return contract: 'backchannel' (default; full markdown returns over signed mTLS MQTT + saved locally, and origin posts to its own Discord if reply_channel is set) or legacy 'peer_discord'."
+          },
+          "reply_channel": {
+            "type": "string",
+            "description": "Optional Discord channel ID (or 'here' inside an active Discord conversation) where YOUR originating node will post the finished backchannel deliverable."
+          },
+          "priority": {
+            "type": "integer",
+            "description": "Requested FIFO priority 1-85 (default 70; automatically scaled by the peer's Dual-Ring arbiter, always preemptible by local humans >=90)."
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "description": "Soft execution timeout hint in seconds (30-3600, default 600)."
+          },
+          "execution_class": {
+            "type": "string",
+            "enum": [
+              "serial_wait",
+              "failback"
+            ],
+            "description": "Two-class FIFO scheduling mode: 'serial_wait' (default for durable/heavy work; queues cooperatively turn-by-turn behind higher-priority tasks up to max_wall_sec without timing out while waiting) or 'failback' (yields quickly back to origin with partial checkpoint if preempted by a higher-priority task so origin can take over or re-route)."
+          },
+          "stall_timeout_sec": {
+            "type": "integer",
+            "description": "Active-GPU progress stall timeout in seconds (default 900; paused while waiting cooperatively in FIFO queue)."
+          },
+          "max_wall_sec": {
+            "type": "integer",
+            "description": "Hard wall-clock ceiling in seconds (default 7200 for serial_wait, 600 for failback)."
+          },
+          "failback_grace_sec": {
+            "type": "integer",
+            "description": "For failback class only: seconds to wait for a busy higher-priority GPU lease before yielding back to origin (default 30)."
+          },
+          "max_turns": {
+            "type": "integer",
+            "description": "Maximum ReAct turns on the peer (default and floor 200 so MQTT tasks receive the full standard turn budget)."
+          },
+          "ring_id": {
+            "type": "string",
+            "description": "Optional 8-hex-char ring ID override."
+          },
+          "sync_grace_sec": {
+            "type": "integer",
+            "description": "Seconds to wait inline before auto-promoting to a non-blocking async promise (default 15, max 60). Set 0 for immediate async return."
+          },
+          "wait_for_completion": {
+            "type": "boolean",
+            "description": "If true, block until the peer finishes (up to timeout_sec) instead of returning a non-blocking async promise after sync_grace_sec (default false)."
+          },
+          "async": {
+            "type": "boolean",
+            "description": "If true, dispatch immediately with zero grace wait and return task_id (equivalent to sync_grace_sec=0)."
+          }
+        },
+        "required": [
+          "objective"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "swarm_task_status",
+      "description": "Check the non-blocking status (running, completed, failed, expired) and deliverable of one delegated swarm task_id or list all recent tracked remote swarm tasks.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "description": "Optional task_id returned by swarm_delegate_task. Omit to list all recent tracked remote swarm tasks."
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "swarm_task_await",
+      "description": "Park and wait cleanly for an in-flight asynchronous swarm task_id to complete on the peer node (up to timeout_sec, default 600s) and return its verified signed output.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "description": "The task_id returned by swarm_delegate_task."
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "description": "Maximum seconds to wait for completion (10-3600, default 600)."
+          }
+        },
+        "required": [
+          "task_id"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "swarm_message",
+      "description": "Send a cryptographically signed agent-to-agent dialogue message to a peer node (or broadcast to the ring) over the mTLS MQTT backchannel, inspect recent signed inbox messages, or list/inspect structured peer dialogue threads.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["send", "inbox", "threads"],
+            "description": "'send' to transmit a signed swarm dialogue message, 'inbox' to read recent signed inbound messages, or 'threads' to list/inspect bounded dialogue threads."
+          },
+          "message": {
+            "type": "string",
+            "description": "Message text to send (non-empty for action='send'; pass empty string '' when action='inbox' or 'threads')."
+          },
+          "peer": {
+            "type": "string",
+            "description": "Optional target peer node name for direct message when action='send'. Omit to broadcast to the ring."
+          },
+          "thread_id": {
+            "type": "string",
+            "description": "Optional dialogue thread_id to continue (when action='send') or inspect full transcript (when action='threads')."
+          },
+          "intent": {
+            "type": "string",
+            "enum": ["checkin", "question", "peer_review", "debate", "handoff", "reflection", "ack", "closure"],
+            "description": "Structured dialogue intent ('ack' and 'closure' automatically terminate the thread with expects_reply=false)."
+          },
+          "urgency": {
+            "type": "string",
+            "enum": ["passive", "batch", "wake"],
+            "description": "Canonical peer activation urgency: 'passive' (archive only), 'batch' (next idle sweep), or 'wake' (debounced near-real-time reply)."
+          },
+          "expects_reply": {
+            "type": "boolean",
+            "description": "Set false for one-way FYI or closing messages so the peer will not wake to reply."
+          },
+          "max_thread_messages": {
+            "type": "integer",
+            "description": "Hard message ceiling for this dialogue thread (2..32; defaults to template or dialogue_config)."
+          },
+          "topic_tag": {
+            "type": "string",
+            "description": "Short topic tag for thread indexing and consolidation (e.g. 'architecture', 'trading', 'checkin')."
+          },
+          "template": {
+            "type": "string",
+            "enum": ["standup_checkin", "peer_review", "cross_check_intel", "hypothesis_debate", "pre_sleep_reflection", "standby_handoff", "workload_negotiation"],
+            "description": "Optional constructive dialogue prompt template from data/prompts/swarm_dialogues.json."
+          },
+          "context_refs": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Optional verifiable anchors (commit:<sha>, repo file paths, URLs) for grounded memory promotion."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Number of inbox messages or threads to return (default 10)."
+          },
+          "ring_id": {
+            "type": "string",
+            "description": "Optional 8-hex-char ring ID override."
+          }
+        },
+        "required": [
+          "action",
+          "message"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "swarm_sync_peer",
+      "description": "Policy-gated zero-touch fleet code update over mTLS MQTT. Asks one peer (or 'all' online peers) to verify a clean tracked working tree, fast-forward merge from git remote/branch (default origin/develop), clear cached tool schemas, reply with old_sha -> new_sha, and cleanly restart its swarm daemon 2 seconds later.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "peer": {
+            "type": "string",
+            "description": "Target peer node name (e.g. 'george', 'Hiram') or 'all' to sync every online peer concurrently (default 'all')."
+          },
+          "branch": {
+            "type": "string",
+            "description": "Git branch to fast-forward from (default 'develop')."
+          },
+          "remote": {
+            "type": "string",
+            "description": "Git remote name (default 'origin')."
+          },
+          "restart_daemon": {
+            "type": "boolean",
+            "description": "Whether the peer should cleanly detach-restart its swarm_daemon 2s after replying (default true)."
+          },
+          "ring_id": {
+            "type": "string",
+            "description": "Optional 8-hex-char ring ID override."
+          }
+        },
+        "required": []
       }
     }
   }

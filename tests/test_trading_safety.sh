@@ -28,11 +28,9 @@ test_start "P0 Trading Safety (fail-closed guards)"
 
 describe "Offline guard checks (lib/tools, monkeypatched data)"
 CHECK_OUT=$("$PY_BIN" "$LODGE_DIR/tests/trading_safety_checks.py" 2>/dev/null || true)
-for name in reactor_mode_fails_closed \
-            single_leg_check_fails_closed_on_db_error \
-            trend_velocity_pauses_without_data \
-            corridors_never_viable_when_vol_unavailable \
-            corridors_block_when_ou_verdict_missing \
+for name in retired_legacy_traders_absent \
+            policy_corrupt_file_fails_closed \
+            watcher_wallet_unavailable_fails_closed \
             cpmm_no_fabricated_reserve \
             cpmm_includes_pool_fee_and_unknown_queue_not_blocking \
             congested_queue_is_no_go \

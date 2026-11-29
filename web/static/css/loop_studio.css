@@ -21,10 +21,21 @@
   overflow: hidden;
 }
 
-@media (max-width: 920px) {
+@media (max-width: 960px), (max-height: 740px) {
+  .ls-root {
+    height: auto;
+    min-height: 0;
+  }
   .ls-layout {
     grid-template-columns: 1fr;
+    overflow: visible;
+  }
+  .ls-sidebar {
+    border-right: none;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    max-height: 36dvh;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 }
 

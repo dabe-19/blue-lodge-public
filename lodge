@@ -58,6 +58,9 @@ export MAX_RESEARCH_TURNS="${MAX_RESEARCH_TURNS:-200}"
 if [ -d "$LODGE_DIR/.venv/bin" ]; then
     export VIRTUAL_ENV="$LODGE_DIR/.venv"
     export PATH="$LODGE_DIR/.venv/bin:$HOME/.local/bin:$HOME/.cargo/bin:$LODGE_DIR:$PATH"
+elif [ -d "/opt/lodge-venv/bin" ]; then
+    export VIRTUAL_ENV="/opt/lodge-venv"
+    export PATH="/opt/lodge-venv/bin:$HOME/.local/bin:$HOME/.cargo/bin:$LODGE_DIR:$PATH"
 elif [ -d "$HOME/blue-lodge/.venv/bin" ]; then
     export VIRTUAL_ENV="$HOME/blue-lodge/.venv"
     export PATH="$HOME/blue-lodge/.venv/bin:$HOME/.local/bin:$HOME/.cargo/bin:$LODGE_DIR:$PATH"

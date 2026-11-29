@@ -17,8 +17,17 @@
 
   const $ = (id) => document.getElementById(id);
   const SAFE_LINK = /^https:\/\/(cardanoscan\.io|www\.geckoterminal\.com|polygonscan\.com|etherscan\.io|polymarket\.com|defillama\.com)\//;
-  const COLLATERAL = ['SNEK', 'MIN', 'WMTX', 'DJED', 'IAG', 'NIGHT', 'USDM', 'USDCX', 'HOSKY', 'ADA', 'BTC', 'ETH', 'POL', 'USDC'];
-  const LADDER_ASSETS = ['IAG', 'SNEK', 'MIN', 'WMTX', 'DJED', 'NIGHT', 'USDM', 'USDCX', 'HOSKY'];
+  const COLLATERAL = ['NIGHT', 'SNEK', 'MIN', 'WMTX', 'DJED', 'IAG', 'USDM', 'USDCX', 'HOSKY', 'ADA', 'BTC', 'ETH', 'POL', 'USDC'];
+  const LADDER_ASSETS = ['NIGHT', 'IAG', 'SNEK', 'MIN', 'WMTX', 'DJED', 'USDM', 'USDCX', 'HOSKY'];
+  const DEFAULT_PAIR_KEY = 'george-default-ada-pair';
+  const DEFAULT_PAIR_FALLBACK = 'NIGHT';
+  function getDefaultPair() {
+    try {
+      const saved = localStorage.getItem(DEFAULT_PAIR_KEY);
+      if (saved && LADDER_ASSETS.includes(saved)) return saved;
+    } catch (_) { /* storage blocked */ }
+    return DEFAULT_PAIR_FALLBACK;
+  }
   const LEDGER_TYPES = ['allocate', 'deallocate', 'profit_sweep', 'repay_principal', 'interest', 'fee_income',
     'liquidation_proceeds', 'writeoff', 'expense'];
   const FUND_ASSETS = ['ADA', 'USDC', 'POL', 'ETH', 'BTC'];
@@ -205,9 +214,9 @@
     // Ladder
     const ladder = card('Calibrated price ladder', el('span', { class: 'desk-sub', text: 'CPMM trigger + fee haircut' }),
       el('div', { class: 'fund-form-grid' },
-        el('label', null, 'Asset', select('fundLadderAsset', LADDER_ASSETS, 'IAG')),
+        el('label', null, 'Asset', select('fundLadderAsset', LADDER_ASSETS, getDefaultPair())),
         el('label', null, 'Direction', select('fundLadderDir', [['sell', 'SELL token'], ['buy', 'BUY token']], 'sell')),
-        el('label', null, 'Amount (tokens / ADA)', input('fundLadderAmount', { type: 'number', min: '0', step: 'any', value: '1625' })),
+        el('label', null, 'Amount (tokens / ADA)', input('fundLadderAmount', { type: 'number', min: '0', step: 'any', value: '250' })),
         el('label', null, 'Span %', input('fundLadderSpan', { type: 'number', min: '0.2', max: '25', step: '0.5', value: '4' })),
         el('label', null, 'Rungs', input('fundLadderRungs', { type: 'number', min: '3', max: '31', step: '1', value: '9' })),
         el('label', null, 'Pick @ 24h ≥', select('fundLadderMin', [['0.5', '50%'], ['0.6', '60%'], ['0.7', '70%'], ['0.8', '80%']], '0.7'))),
@@ -681,6 +690,11 @@
   document.addEventListener('click', (e) => {
     const t = e.target;
     if (t && t.classList && t.classList.contains('drawer-tab-btn') && t.dataset.pane === 'finance') requestAnimationFrame(init);
+  });
+  window.addEventListener('lodge:default-pair-changed', (ev) => {
+    const nextAsset = ev?.detail?.asset;
+    const sel = $('fundLadderAsset');
+    if (sel && nextAsset && LADDER_ASSETS.includes(nextAsset)) sel.value = nextAsset;
   });
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => { if ($('fundCockpit')) init(); });
